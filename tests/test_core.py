@@ -316,7 +316,7 @@ print("fasit: alle tre handlingene staar paa disk med en gang")
 # og sida maa faktisk ha knappene og ruta som lagrer dem
 _pg = open(os.path.join(T, "out", "clips.html"), encoding="utf-8").read()
 for _frag in ('class="row truth"', "function bump(", "function confirmTruth(", "function clearTruth(",
-              '/truth', "correct"):
+              '/truth', "Numbers are right"):
     assert _frag in _pg, f"mangler i clips.html: {_frag}"
 assert '"truth":' in _pg or '"truth": null' in _pg or "truth" in _pg
 print("fasit: browseren har tellerne og ruta som lagrer dem")
@@ -386,8 +386,13 @@ _pg3 = open(os.path.join(T, "out", "clips.html"), encoding="utf-8").read()
 assert "c.kills = c.truth.kills" in _pg3, \
     "sida maa oppdatere tallet fra sitt eget trykk, ikke stole paa at svaret har feltet"
 print("fasit: svaret er flatt og telleren flytter seg uten hjelp fra svaret")
-assert "if (b.dataset.w !== where) touched.clear();" in _pg3, \
+assert "if (w !== where) touched.clear();" in _pg3, \
     "bytter du visning skal 'Not checked' slutte aa vise klipp du nettopp svarte paa"
+# designsjekken 29.12: trykk svarer med en gang uten at lista sorteres om, tom visning har en vei videre,
+# knappene sier hva de gjoer, og trykkflatene er store nok paa en telefon
+for _frag in ('id="resort"', "function refresh(", "Show all clips", "Clear the search", "Numbers are right",
+              "&#9650; Post", "&#9660; Never", "pointer:coarse", "min-height:44px"):
+    assert _frag in _pg3, f"mangler i clips.html: {_frag}"
 
 # rydd bort attrappene, ellers prover senere tester aa lage miniatyrbilde av en fil som ikke er video
 for _n in ("under.mp4", "over.mp4"):

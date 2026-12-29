@@ -882,30 +882,33 @@ h1{font-size:20px;letter-spacing:.08em;margin:0;font-weight:800}
 h1 span{color:var(--gold)}
 .made{color:var(--muted);font-size:13px}
 .bar{position:sticky;top:0;z-index:5;background:var(--bg);padding:10px 0 12px;border-bottom:1px solid var(--line);display:flex;gap:8px;flex-wrap:wrap;align-items:center}
-input[type=search],select{background:var(--field);color:var(--fg);border:1px solid var(--line);border-radius:8px;padding:8px 10px;font:inherit}
+input[type=search],select{background:var(--field);color:var(--fg);border:1px solid var(--line);border-radius:8px;padding:8px 10px;font:inherit;min-height:38px}
 input[type=search]{flex:1;min-width:180px}
-.seg{display:flex;border:1px solid var(--line);border-radius:8px;overflow:hidden}
-.seg button{background:var(--field);color:var(--muted);border:0;padding:8px 14px;font:inherit;cursor:pointer}
+.seg{display:flex;flex-wrap:wrap;border:1px solid var(--line);border-radius:8px;overflow:hidden}
+.seg button{background:var(--field);color:var(--muted);border:0;padding:8px 14px;font:inherit;cursor:pointer;min-height:38px}
 .seg button[aria-pressed=true]{background:var(--gold);color:#111;font-weight:700}
 .count{color:var(--muted);font-size:13px;margin-left:auto}
+#resort{background:var(--field);color:var(--gold);border:1px solid var(--gold);border-radius:8px;padding:8px 12px;font:inherit;font-size:13px;cursor:pointer;min-height:38px}
+#resort[hidden]{display:none}
 .grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(260px,1fr));gap:14px;padding-top:16px}
 .card{background:var(--panel);border:1px solid var(--line);border-radius:12px;overflow:hidden;display:flex;flex-direction:column}
 .card.up{border-color:var(--gold)}
 .card.down{opacity:.42}
 .rate{display:flex;gap:6px}
-.rate button{flex:0 0 auto;min-width:38px;font-size:15px;line-height:1}
 .rate button[aria-pressed=true]{background:var(--gold);color:#101010;border-color:var(--gold);font-weight:700}
 .saved{color:var(--muted);font-size:12px;margin-left:auto;align-self:center}
-
-.truth{gap:10px;flex-wrap:wrap;align-items:center;border-top:1px solid #2a2a2a;padding-top:8px;margin-top:6px}
-.truth .lab{color:#8a8a8a;font-size:12px}
-.truth .cnt{display:inline-flex;align-items:center;gap:4px;color:#8a8a8a;font-size:12px}
-.truth .cnt b{min-width:1.4em;text-align:center;color:#e8e8e8;font-size:14px}
-.truth .cnt b.fix{color:#d8a33a}
-.truth button{min-width:26px;padding:2px 6px}
-.truth .ok.on{border-color:#4a7a4a;color:#8fc98f}
-.truth .undo{color:#7a7a7a}
 .saved.bad{color:#e0736d}
+
+.truth{gap:8px;flex-wrap:wrap;align-items:center;border-top:1px solid #2a2a2a;padding-top:8px;margin-top:6px}
+.truth .lab{color:#8a8a8a;font-size:12px;flex-basis:100%}
+.truth .cnt{display:inline-flex;align-items:center;gap:4px;color:#8a8a8a;font-size:12px}
+.truth .cnt b{min-width:1.6em;text-align:center;color:#e8e8e8;font-size:15px}
+.truth .cnt b.fix{color:#d8a33a}
+.truth .cnt button{flex:0 0 auto;min-width:34px;min-height:34px;padding:0;font-size:17px;line-height:1}
+.truth .ok,.truth .undo{flex:0 0 auto;min-height:34px;padding:4px 10px}
+.truth .ok.on{border-color:#4a7a4a;color:#8fc98f}
+.truth .undo{color:#8a8a8a}
+.truth .saved{flex-basis:100%;margin-left:0;min-height:1.4em}
 .card a.shot{display:block;position:relative;aspect-ratio:9/16;background:#000}
 .card a.shot video{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;opacity:0;transition:opacity .12s}
 .card a.shot.playing video{opacity:1}
@@ -923,10 +926,21 @@ input[type=search]{flex:1;min-width:180px}
 .nums{display:flex;gap:10px;flex-wrap:wrap;color:var(--muted);font-size:12.5px;margin-top:auto}
 .nums b{color:var(--gold)}
 .row{display:flex;gap:8px}
-.row button{flex:1;background:var(--field);color:var(--fg);border:1px solid var(--line);border-radius:8px;padding:7px;font:inherit;font-size:13px;cursor:pointer}
+.row button{flex:1;background:var(--field);color:var(--fg);border:1px solid var(--line);border-radius:8px;padding:7px;font:inherit;font-size:13px;cursor:pointer;min-height:36px}
 .row button:hover{border-color:var(--gold);color:var(--gold)}
 .empty{color:var(--muted);padding:40px 0;text-align:center}
+.empty p{margin:0 0 14px}
+.empty button{background:var(--gold);color:#111;border:0;border-radius:8px;padding:10px 18px;font:inherit;font-weight:700;cursor:pointer;min-height:44px;margin:0 4px}
+.empty button.alt{background:var(--field);color:var(--fg);border:1px solid var(--line);font-weight:400}
+.empty small{display:block;margin-top:14px;font-size:12px}
+/* Fingers need bigger targets than a mouse pointer */
+@media(pointer:coarse){
+  .row button,.seg button,#resort,input[type=search],select{min-height:44px}
+  .truth .cnt button{min-width:44px;min-height:44px}
+  .truth .ok,.truth .undo{min-height:44px}
+}
 @media(max-width:560px){.grid{grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:10px}.t{font-size:13px}}
+@media(max-width:480px){.grid{grid-template-columns:1fr}.card a.shot{aspect-ratio:4/5}}
 </style>
 </head>
 <body>
@@ -934,8 +948,8 @@ input[type=search]{flex:1;min-width:180px}
 <header><h1>KILL<span>FEED</span> clips</h1><div class="made">built __MADE__</div></header>
 
 <div class="bar">
-  <input type="search" id="q" placeholder="Search title or file…" autocomplete="off">
-  <select id="sort">
+  <input type="search" id="q" placeholder="Search title or file…" autocomplete="off" aria-label="Search title or file">
+  <select id="sort" aria-label="Sort by">
     <option value="kills">Most kills</option>
     <option value="dist">Longest shot</option>
     <option value="score">Best score</option>
@@ -950,12 +964,20 @@ input[type=search]{flex:1;min-width:180px}
     <button data-w="down" aria-pressed="false">Marked &#9660;</button>
     <button data-w="new" aria-pressed="false">Not checked</button>
   </div>
+  <button id="resort" hidden title="The numbers changed since the list was sorted">Sort again</button>
   <div class="count" id="count"></div>
 </div>
 
 <div class="grid" id="grid"></div>
-<div class="empty" id="empty" hidden>Nothing here. Try All, or clear the search.</div>
-<div class="empty" id="alldone" hidden>Every clip has been looked at. Run queue-preview.cmd to see how often the counting is right.</div>
+<div class="empty" id="empty" hidden>
+  <p id="emptytext">No clips here.</p>
+  <button id="clearq" hidden>Clear the search</button><button id="showall" class="alt">Show all clips</button>
+</div>
+<div class="empty" id="alldone" hidden>
+  <p>Every clip has been looked at.</p>
+  <button id="showall2">Show all clips</button>
+  <small>queue-preview.cmd shows how often the counting was right.</small>
+</div>
 </div>
 
 <script>
@@ -963,112 +985,138 @@ const CLIPS = __DATA__;
 const API = "__API__";          // filled in while KillFeed is running; empty in a synced copy of this file
 const $ = s => document.querySelector(s);
 let where = "Publish";
-// Klipp du har tatt i mens denne sida har vaert aapen. "Not checked" viser det du ikke har sagt noe
-// om enda - men en kjede paa tre kills krever at du trykker + to ganger, og uten dette ville kortet
-// forsvunnet fra lista etter det foerste trykket. De blir liggende til du laster sida paa nytt.
+// Klipp du har tatt i mens du er i denne visningen. De blir liggende der de er - ogsaa om tallene
+// eller mappa endrer seg - til du bytter visning, soeker eller trykker "Sort again". Ellers flytter
+// eller forsvinner kortet under fingeren, og en kjede paa tre kills krever to trykk paa samme sted.
 const touched = new Set();
 const lastDid = {};          // klippnavn -> hva den siste rettelsen foerte til, vist paa kortet
+const notes = {};            // klippnavn(+":rate") -> {text, bad}: lagrer / feilet, vist paa kortet
+const chain = {};            // klippnavn -> siste lagring, saa raske trykk sendes i riktig rekkefoelge
+let order = null;            // navnene i rekkefoelgen de vises; null = sorter paa nytt
 
 // Marking a clip writes straight back to KillFeed's ledger, so the nightly job sees it: a clip marked
 // down is never uploaded, one marked up goes to the front of the queue.
 function jn(x){ return JSON.stringify(x).replace(/"/g, "&quot;"); }
+const find = name => CLIPS.find(x => x.name === name);
 
-async function sendTruth(btn, body, apply){
-  const note = btn.closest(".row").querySelector(".saved");
-  if (!API){ note.textContent = "open via Browse clips in the app to save"; note.className = "saved bad"; return; }
-  note.textContent = "saving\u2026"; note.className = "saved";
-  try {
-    const r = await fetch(API + "/truth", {method: "POST", headers: {"Content-Type": "application/json"},
-                                           body: JSON.stringify(body)});
-    if (!r.ok) throw new Error(r.status);
-    let out = {}; try { out = await r.json(); } catch (e) {}
-    touched.add(body.name); apply();
-    // Tallet paa kortet skal flytte seg selv om svaret fra PC-en skulle mangle felt: det er DITT
-    // trykk som er sannheten her, ikke svaret. Serveren kan overstyre etterpaa.
-    {
-      const c = CLIPS.find(x => x.name === body.name);
-      if (c && c.truth){ c.kills = c.truth.kills; c.veh = c.truth.vehicles; }
-      else if (c){ c.kills = c.det_kills; c.veh = c.det_veh; }
-    }
+function post(path, body){
+  return fetch(API + path, {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body)})
+    .then(r => { if (!r.ok) throw new Error(r.status); return r.json().catch(() => ({})); });
+}
+
+// Svar med en gang: tallet paa kortet flytter seg i samme oyeblikk som du trykker. Lagringen gaar i
+// bakgrunnen; feiler den, settes kortet tilbake og sier hvorfor. Bare dette ene kortet tegnes paa nytt.
+function sendTruth(name, body, apply){
+  const c = find(name);
+  if (!API){ notes[name] = {text: "open via Browse clips in the app to save", bad: true}; refresh(name); return; }
+  const before = JSON.stringify({truth: c.truth || null, kills: c.kills, veh: c.veh});
+  apply();
+  if (c.truth){ c.kills = c.truth.kills; c.veh = c.truth.vehicles; }
+  else { c.kills = c.det_kills; c.veh = c.det_veh; }
+  touched.add(name);
+  notes[name] = {text: "saving\u2026", bad: false}; delete lastDid[name];
+  refresh(name);
+  chain[name] = (chain[name] || Promise.resolve()).then(() => post("/truth", body)).then(out => {
     if (out.did){
-      // Kortet skal si hva rettelsen GJORDE, ikke bare at den ble lagret. Tittelen og plasseringen
-      // regnes paa PC-en, saa de kommer tilbake i svaret og settes inn her.
-      const c = CLIPS.find(x => x.name === body.name);
-      if (c){
-        if (out.title) c.title = out.title;
-        if (out.where) c.where = out.where;
-        if (out.score !== undefined) c.score = out.score;
-        if (out.kills !== undefined) c.kills = out.kills;
-        if (out.veh !== undefined) c.veh = out.veh;
-      }
-      lastDid[body.name] = out.did;
+      // Kortet skal si hva rettelsen GJORDE, ikke bare at den ble lagret. Tittel og plassering regnes
+      // paa PC-en og kommer tilbake i svaret.
+      if (out.title) c.title = out.title;
+      if (out.where) c.where = out.where;
+      if (out.score !== undefined) c.score = out.score;
+      if (out.kills !== undefined) c.kills = out.kills;
+      if (out.veh !== undefined) c.veh = out.veh;
+      lastDid[name] = out.did;
     }
-    render();
-  } catch (e) {
-    note.textContent = "could not save \u2013 is KillFeed still running?"; note.className = "saved bad";
-  }
+    delete notes[name]; refresh(name);
+  }).catch(() => {
+    const b = JSON.parse(before);
+    if (b.truth) c.truth = b.truth; else delete c.truth;
+    c.kills = b.kills; c.veh = b.veh;
+    notes[name] = {text: "could not save \u2013 is KillFeed still running?", bad: true}; refresh(name);
+  });
 }
 
 // Tallene starter paa det detektoren trodde. Foerste trykk gjoer dem til dine.
-function bump(btn, name, field, d){
-  const c = CLIPS.find(x => x.name === name);
+function bump(name, field, d){
+  const c = find(name);
   const cur = c.truth ? c.truth : {kills: c.kills, vehicles: c.veh, confirmed: false};
   const next = Math.max(0, (field === "kills" ? cur.kills : cur.vehicles) + d);
   const body = {name: name, kills: field === "kills" ? next : cur.kills,
                 vehicles: field === "vehicles" ? next : cur.vehicles};
-  sendTruth(btn, body, () => { c.truth = {kills: body.kills, vehicles: body.vehicles, confirmed: false}; });
+  sendTruth(name, body, () => { c.truth = {kills: body.kills, vehicles: body.vehicles, confirmed: false}; });
 }
-function confirmTruth(btn, name){
-  const c = CLIPS.find(x => x.name === name);
-  sendTruth(btn, {name: name, confirm: true},
-            () => { c.truth = {kills: c.kills, vehicles: c.veh, confirmed: true}; });
+function confirmTruth(name){
+  const c = find(name);
+  sendTruth(name, {name: name, confirm: true}, () => { c.truth = {kills: c.kills, vehicles: c.veh, confirmed: true}; });
 }
-function clearTruth(btn, name){
-  const c = CLIPS.find(x => x.name === name);
-  sendTruth(btn, {name: name, clear: true}, () => { delete c.truth; });
+function clearTruth(name){
+  const c = find(name);
+  sendTruth(name, {name: name, clear: true}, () => { delete c.truth; });
 }
 
-async function rate(btn, name, val){
-  const row = btn.closest(".rate"), note = row.querySelector(".saved");
-  const clip = CLIPS.find(c => c.name === name);
-  const next = clip.rating === val ? 0 : val;
-  if (!API){ note.textContent = "open via Browse clips in the app to save"; note.className = "saved bad"; return; }
-  note.textContent = "saving…"; note.className = "saved";
-  try {
-    const r = await fetch(API + "/rate", {method: "POST", headers: {"Content-Type": "application/json"},
-                                          body: JSON.stringify({name: name, rating: next})});
-    if (!r.ok) throw new Error(r.status);
-    clip.rating = next; touched.add(name);
-    render();
-  } catch (e) {
-    note.textContent = "could not save – is KillFeed still running?"; note.className = "saved bad";
-  }
+function rate(name, val){
+  const c = find(name), k = name + ":rate";
+  if (!API){ notes[k] = {text: "open via Browse clips in the app to save", bad: true}; refresh(name); return; }
+  const before = c.rating || 0, next = before === val ? 0 : val;
+  c.rating = next; touched.add(name); notes[k] = {text: "saving\u2026", bad: false}; refresh(name);
+  chain[k] = (chain[k] || Promise.resolve()).then(() => post("/rate", {name: name, rating: next}))
+    .then(() => { delete notes[k]; refresh(name); })
+    .catch(() => { c.rating = before; notes[k] = {text: "could not save \u2013 is KillFeed still running?", bad: true}; refresh(name); });
 }
 
 function num(c, k){ return k === "len" ? -c.len : (k === "at" ? c.at : c[k]); }
-
-function render(){
-  const q = $("#q").value.trim().toLowerCase();
+function inSet(c){
+  if (touched.has(c.name)) return true;            // det du nettopp har tatt i, blir der det er
+  return where === "all" ? true
+       : where === "up" ? c.rating === 1
+       : where === "down" ? c.rating === -1
+       : where === "new" ? (!c.truth && !c.rating)
+       : c.where === where;
+}
+function sorted(list){
   const key = $("#sort").value;
-  const inSet = c => where === "all" ? true
-                   : where === "up" ? c.rating === 1
-                   : where === "down" ? c.rating === -1
-                   : where === "new" ? ((!c.truth && !c.rating) || touched.has(c.name))
-                   : c.where === where;
-  let list = CLIPS.filter(c => inSet(c)
-    && (!q || (c.title + " " + c.name).toLowerCase().includes(q)));
-  list.sort((a, b) => {
+  return list.slice().sort((a, b) => {
     const x = num(b, key), y = num(a, key);
     if (x > y) return 1; if (x < y) return -1;
     return a.at < b.at ? 1 : -1;
   });
+}
+function visible(){
+  const q = $("#q").value.trim().toLowerCase();
+  return CLIPS.filter(c => inSet(c) && (!q || (c.title + " " + c.name).toLowerCase().includes(q)));
+}
+
+// Hele lista tegnes bare naar du ber om det: ny visning, nytt soek, ny sortering eller "Sort again".
+function render(){
+  order = sorted(visible()).map(c => c.name);
+  $("#grid").innerHTML = order.map(n => card(find(n))).join("");
+  wireHover(); status();
+}
+
+// Ett kort tegnes paa nytt der det staar. Lista sorteres ikke om; "Sort again" dukker opp hvis
+// rekkefoelgen ikke lenger stemmer.
+function refresh(name){
+  const el = document.querySelector('.card[data-n="' + CSS.escape(name) + '"]');
+  if (el){ el.outerHTML = card(find(name)); wireHover(); }
+  status();
+}
+
+function status(){
+  const shown = order ? order.length : 0;
   const left = CLIPS.filter(c => !c.truth && !c.rating).length;
-  $("#count").textContent = list.length + " clip" + (list.length === 1 ? "" : "s")
-                          + (where === "new" ? " \u2013 " + left + " to go" : "");
-  $("#empty").hidden = list.length > 0 || (where === "new" && !left);
-  $("#alldone").hidden = !(where === "new" && !left && !list.length);
-  $("#grid").innerHTML = list.map(card).join("");
-  wireHover();
+  $("#count").textContent = shown + " clip" + (shown === 1 ? "" : "s") + (where === "new" ? " \u2013 " + left + " to go" : "");
+  const fresh = sorted(visible()).map(c => c.name);
+  $("#resort").hidden = !order || fresh.join("\n") === order.join("\n");
+  const q = $("#q").value.trim();
+  const done = where === "new" && !left && !shown;
+  $("#alldone").hidden = !done;
+  $("#empty").hidden = shown > 0 || done;
+  $("#clearq").hidden = !q;
+  $("#showall").hidden = where === "all" && !q;
+  const what = {Publish: "Nothing in Publish right now.", Other: "Nothing in Other right now.",
+                up: "No clips marked \u25b2 Post yet.", down: "No clips marked \u25bc Never.",
+                new: "Nothing left to check.", all: "No clips yet."}[where];
+  $("#emptytext").textContent = q ? "No clips match \u201c" + q + "\u201d here." : what;
 }
 
 function card(c){
@@ -1082,8 +1130,10 @@ function card(c){
   if (c.dist) bits.push(`<span><b>${c.dist}</b> m</span>`);
   bits.push(`<span>${c.at}</span>`);
   const cls = c.rating === 1 ? " up" : (c.rating === -1 ? " down" : "");
-  const url = clipUrl(c);
-  return `<div class="card${cls}">
+  const url = clipUrl(c), n = jn(c.name);
+  const tn = notes[c.name], rn = notes[c.name + ":rate"];
+  const tnote = tn ? tn : (lastDid[c.name] ? {text: lastDid[c.name]} : (det ? {text: det} : {text: ""}));
+  return `<div class="card${cls}" data-n="${esc(c.name)}">
     <a class="shot" href="${url}" target="_blank" rel="noopener" data-src="${url}">${shot}<span class="hint">hover to play</span>
       <span class="tag ${c.where === "Publish" ? "pub" : ""}">${c.where}</span>
       <span class="len">${c.len}s</span>
@@ -1091,25 +1141,25 @@ function card(c){
     <div class="meta">
       <div class="t">${esc(c.title)}</div>
       <div class="nums">${bits.join("")}</div>
-      <div class="row truth" data-n="${esc(c.name)}">
-        <span class="lab">What happened</span>
-        <span class="cnt"><button onclick="bump(this,${jn(c.name)},'kills',-1)">&minus;</button>
+      <div class="row truth">
+        <span class="lab">What happened in the clip</span>
+        <span class="cnt"><button onclick="bump(${n},'kills',-1)" aria-label="One kill fewer">&minus;</button>
           <b class="${c.truth && c.truth.kills !== c.det_kills ? 'fix' : ''}">${c.kills}</b>
-          <button onclick="bump(this,${jn(c.name)},'kills',1)">+</button> kills</span>
-        <span class="cnt"><button onclick="bump(this,${jn(c.name)},'vehicles',-1)">&minus;</button>
+          <button onclick="bump(${n},'kills',1)" aria-label="One kill more">+</button> kills</span>
+        <span class="cnt"><button onclick="bump(${n},'vehicles',-1)" aria-label="One vehicle fewer">&minus;</button>
           <b class="${c.truth && c.truth.vehicles !== c.det_veh ? 'fix' : ''}">${c.veh}</b>
-          <button onclick="bump(this,${jn(c.name)},'vehicles',1)">+</button> vehicles</span>
-        <button class="ok ${c.truth && c.truth.confirmed ? 'on' : ''}" onclick="confirmTruth(this,${jn(c.name)})"
-                title="The numbers above are right">&#10003; correct</button>
-        <button class="undo" onclick="clearTruth(this,${jn(c.name)})" title="Not checked yet">undo</button>
-        <span class="saved">${lastDid[c.name] ? esc(lastDid[c.name]) : (det ? esc(det) : "")}</span>
+          <button onclick="bump(${n},'vehicles',1)" aria-label="One vehicle more">+</button> vehicles</span>
+        <button class="ok ${c.truth && c.truth.confirmed ? 'on' : ''}" onclick="confirmTruth(${n})"
+                title="The numbers above are right">&#10003; Numbers are right</button>
+        <button class="undo" onclick="clearTruth(${n})" title="Forget my numbers and use what the detector read">Reset</button>
+        <span class="saved${tnote.bad ? ' bad' : ''}">${esc(tnote.text)}</span>
       </div>
       <div class="row rate">
-        <button title="Worth posting" aria-pressed="${c.rating === 1}" onclick="rate(this, ${JSON.stringify(c.name).replace(/"/g, "&quot;")}, 1)">&#9650;</button>
-        <button title="Never post this" aria-pressed="${c.rating === -1}" onclick="rate(this, ${JSON.stringify(c.name).replace(/"/g, "&quot;")}, -1)">&#9660;</button>
-        <button onclick="copyTitle(this, ${JSON.stringify(c.title).replace(/"/g, "&quot;")})">Copy title</button>
-        <span class="saved"></span>
+        <button title="Worth posting - goes to the front of the upload queue" aria-pressed="${c.rating === 1}" onclick="rate(${n}, 1)">&#9650; Post</button>
+        <button title="Never upload this clip" aria-pressed="${c.rating === -1}" onclick="rate(${n}, -1)">&#9660; Never</button>
+        <button onclick="copyTitle(this, ${jn(c.title)})">Copy title</button>
       </div>
+      ${rn ? `<span class="saved${rn.bad ? ' bad' : ''}" style="margin-left:0">${esc(rn.text)}</span>` : ""}
     </div>
   </div>`;
 }
@@ -1145,7 +1195,7 @@ function wireHover(){
   });
 }
 
-function esc(s){ const d = document.createElement("div"); d.textContent = s; return d.innerHTML; }
+function esc(s){ const d = document.createElement("div"); d.textContent = s == null ? "" : s; return d.innerHTML; }
 
 function copyTitle(btn, text){
   const done = () => { const old = btn.textContent; btn.textContent = "Copied"; setTimeout(() => btn.textContent = old, 1200); };
@@ -1161,23 +1211,24 @@ function fallback(text, done){
   ta.remove();
 }
 
-$("#q").addEventListener("input", render);
-$("#sort").addEventListener("change", render);
-$("#where").addEventListener("click", e => {
-  const b = e.target.closest("button"); if (!b) return;
-  // Klipp du har tatt i blir liggende i "Not checked" mens du jobber med dem, ellers forsvinner
-  // kortet under fingeren etter foerste trykk. Men bytter du visning, er du ferdig med dem: da
-  // skal lista vise det som FAKTISK ikke er sett paa, ikke det du nettopp svarte paa.
-  if (b.dataset.w !== where) touched.clear();
-  where = b.dataset.w;
-  [...$("#where").children].forEach(x => x.setAttribute("aria-pressed", x === b));
+function setWhere(w){
+  // Bytter du visning, er du ferdig med kortene du tok i: lista viser igjen det som FAKTISK hoerer hjemme.
+  if (w !== where) touched.clear();
+  where = w;
+  [...$("#where").children].forEach(x => x.setAttribute("aria-pressed", x.dataset.w === w));
   render();
-});
+}
+$("#q").addEventListener("input", () => { touched.clear(); render(); });
+$("#sort").addEventListener("change", () => { touched.clear(); render(); });
+$("#resort").addEventListener("click", () => { touched.clear(); render(); });
+$("#where").addEventListener("click", e => { const b = e.target.closest("button"); if (b) setWhere(b.dataset.w); });
+$("#clearq").addEventListener("click", () => { $("#q").value = ""; touched.clear(); render(); });
+$("#showall").addEventListener("click", () => { $("#q").value = ""; setWhere("all"); });
+$("#showall2").addEventListener("click", () => setWhere("all"));
 render();
 </script>
 </body>
-</html>
-"""
+</html>"""
 
 def _move_clip(c, want, s, log=log):
     """Flytt ett klipp mellom Publish\\ og Other\\ slik at mappa stemmer med statusen.

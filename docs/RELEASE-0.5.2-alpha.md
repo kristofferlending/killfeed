@@ -65,6 +65,17 @@ the file was made, not from when the clip was retired. Now old clips are only re
 enough new ones to fill the night's slots. A clip you have marked *worth posting* never expires, and
 the cleanup waits 7 days from the day a clip was uploaded or retired.
 
+## Changed: the clip browser answers at once and stays put
+
+- Pressing **+**, **−**, *Numbers are right* or a rating changes the card the moment you press. Saving
+  happens in the background; if it fails, the card goes back and says why.
+- The list no longer re-sorts under your finger. A card you have touched stays where it is, also if
+  it moves to Other, until you change view or search, or press **Sort again**, which appears when
+  the order no longer matches the numbers.
+- An empty view says what is empty and has a button out: *Clear the search* or *Show all clips*.
+- The buttons say what they do: *▲ Post*, *▼ Never*, *Numbers are right*, *Reset*.
+- Buttons are bigger, and 44 px on a touch screen; on a phone the cards are one per row.
+
 ## Changed: a clip's length no longer lowers its score
 
 The score that orders the clip browser and the upload queue used to take half a point off for every
