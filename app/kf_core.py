@@ -85,6 +85,7 @@ DEFAULTS = {
     "pause_while_game_running": True,# ikke OCR mens spillet kjører (CPU)
     "game_process_hint": "wardogs",   # flere gaar an: "wardogs, cs2, premiere" - komma mellom  # delstreng i prosessnavn
     "obs_autorecord": False,         # start OBS-opptaket naar spillet starter, stopp det naar spillet lukkes (OBS WebSocket)
+    "obs_extra_outputs": ["Vertical Record"],   # Aitum-utganger som startes/stoppes sammen med opptaket (bare med vertical_dir)
     "shorts": {"fps": 2, "pre": 8, "post": 3, "gap": 12, "min": 15, "max": 30,   # analysis 17.09: viewers watch ~17-23 s whatever the length -> keep shorts short
                "min_kills": 2, "min_vehicles": 1, "fallback_single_when_empty": True,
                # Hva som faar lov til aa havne i Publish. Tetthet, ikke antall: tre spredte
@@ -374,10 +375,39 @@ def _obs_launch(exe):
 OBS_OFF_HINT = ("OBS's WebSocket server is off, so KillFeed cannot start the recording. Turn it on once in OBS: "
                 "Tools → WebSocket Server Settings → Enable WebSocket server. KillFeed uses the password OBS saves there.")
 
-def obs_on_game(s, game_on, st, log, connect=None, settings=None, running=None, launch=None, exe=None, wait=None):
+def obs_extra_outputs(s):
+    """Vertikalopptaket i Aitum Stream Suite er en egen utgang som IKKE starter med hovedopptaket
+    (testet 29.12.2026: Start Recording i OBS ga ingen fil i short-format). Navnene startes derfor
+    for seg, men bare naar KillFeed er satt opp med en mappe for vertikalopptak."""
+    if not s.get("vertical_dir"): return []
+    return [n for n in (s.get("obs_extra_outputs") or ["Vertical Record"]) if n]
+
+def _obs_vendor(ws, action, names, log):
+    """Start/stopp Aitum-utganger ved navn gjennom Aitum Stream Suite sin WebSocket-utvidelse."""
+    ok = []
+    for n in names:
+        try:
+            ws.request("CallVendorRequest", {"vendorName": "aitum-stream-suite", "requestType": f"{action}_output",
+                                             "requestData": {"name": n}})
+            ok.append(n)
+        except Exception as e:
+            log(f"OBS: could not {action} the Aitum output \u201c{n}\u201d ({e}). "
+                f"{'Start' if action == 'start' else 'Stop'} it in Aitum's output dock.")
+    return ok
+
+def _newest_after(folder, t0):
+    try:
+        fs = [os.path.join(folder, f) for f in os.listdir(folder)]
+        fs = [f for f in fs if os.path.isfile(f) and os.path.getmtime(f) >= t0 - 5]
+        return max(fs, key=os.path.getmtime) if fs else None
+    except OSError:
+        return None
+
+def obs_on_game(s, game_on, st, log, connect=None, settings=None, running=None, launch=None, exe=None, wait=None,
+                check_after=20):
     """Kalles av spillvakta: game_on True naar spillet kjoerer, False naar det er lukket (etter to nei paa rad).
 
-    st er en dict vakta holder paa mellom kallene. Ett forsoek per spilloekt. Stopper bare et opptak
+    st er en dict vakta holder paa mellom kallene. Ett forsoek per spilloekt. Stopper bare opptak
     KillFeed selv startet: har du startet det selv, er det ditt. Resten er avhengigheter tester kan bytte ut.
     """
     if not s.get("obs_autorecord"): return None
@@ -387,6 +417,17 @@ def obs_on_game(s, game_on, st, log, connect=None, settings=None, running=None, 
     launch = launch or _obs_launch
     exe = exe if exe is not None else obs_exe()
     wait = wait or time.sleep
+    extra = obs_extra_outputs(s)
+
+    def connected(port, pw, tries=1):
+        last = None
+        for k in range(tries):
+            try: return connect(port, pw)
+            except Exception as e:
+                last = e
+                if k < tries - 1: wait(5)
+        raise last
+
     if game_on:
         if st.get("handled"): return None
         st["handled"] = True
@@ -396,47 +437,62 @@ def obs_on_game(s, game_on, st, log, connect=None, settings=None, running=None, 
         enabled, port, pw = cfg
         if not enabled:
             log("Game started. " + OBS_OFF_HINT); return "ws-off"
+        t0 = time.time()
+        result = "started"
         if not running():
             if not exe:
                 log("Game started, but OBS is not running and KillFeed could not find obs64.exe to start it."); return "no-exe"
             launch(exe)
-            st["started"] = True
+            st["started"] = True; result = "launched"
             log("Game started - OBS was not running, so KillFeed started it with the recording on.")
-            return "launched"
-        try:
-            ws = connect(port, pw)
+            if not extra: return result
+            try: ws = connected(port, pw, tries=8)       # nystartet OBS bruker litt tid paa WebSocket
+            except Exception as e:
+                log(f"OBS started, but KillFeed could not reach it to start the vertical recording: {e}"); return result
+        else:
             try:
+                ws = connected(port, pw)
                 if ws.request("GetRecordStatus").get("outputActive"):
+                    ws.close()
                     log("Game started - OBS is already recording, so KillFeed leaves it alone."); return "already"
                 ws.request("StartRecord")
-            finally:
-                ws.close()
-        except Exception as e:
-            log(f"Game started, but KillFeed could not start the OBS recording: {e}"); return "error"
-        st["started"] = True
-        log("Game started - KillFeed started the OBS recording.")
-        return "started"
+            except Exception as e:
+                log(f"Game started, but KillFeed could not start the OBS recording: {e}"); return "error"
+            st["started"] = True
+            log("Game started - KillFeed started the OBS recording.")
+        try:
+            st["extra"] = _obs_vendor(ws, "start", extra, log)
+        finally:
+            ws.close()
+        # Ikke ta det for gitt: se etter at en ny fil faktisk dukker opp i mappa for vertikalopptak.
+        if st.get("extra") and check_after:
+            wait(check_after)
+            f = _newest_after(s["vertical_dir"], t0)
+            log(f"Vertical recording is running: {os.path.basename(f)}" if f else
+                f"No vertical recording appeared in {s['vertical_dir']} - check Aitum's output dock.")
+        return result
     # spillet er lukket
     if not st.get("handled"): return None
-    started = st.get("started"); st.clear()
+    started, extra_on = st.get("started"), st.get("extra") or []
+    st.clear()
     if not started: return None
     cfg = settings()
     if not cfg or not cfg[0]: return None
-    for attempt in range(6):          # et nystartet OBS bruker et oyeblikk paa aa aapne WebSocket-serveren
-        try:
-            ws = connect(cfg[1], cfg[2])
-            try:
-                if ws.request("GetRecordStatus").get("outputActive"):
-                    ws.request("StopRecord")
-                    log("Game closed - KillFeed stopped the OBS recording it started.")
-                    return "stopped"
-                return "not-recording"
-            finally:
-                ws.close()
-        except Exception as e:
-            last = e; wait(5)
-    log(f"Game closed, but KillFeed could not stop the OBS recording: {last}. Stop it in OBS yourself.")
-    return "error"
+    try:
+        ws = connected(cfg[1], cfg[2], tries=6)
+    except Exception as e:
+        log(f"Game closed, but KillFeed could not stop the OBS recording: {e}. Stop it in OBS yourself."); return "error"
+    try:
+        if extra_on: _obs_vendor(ws, "stop", extra_on, log)
+        if ws.request("GetRecordStatus").get("outputActive"):
+            ws.request("StopRecord")
+            log("Game closed - KillFeed stopped the OBS recording it started.")
+            return "stopped"
+        return "not-recording"
+    except Exception as e:
+        log(f"Game closed, but KillFeed could not stop the OBS recording: {e}. Stop it in OBS yourself."); return "error"
+    finally:
+        ws.close()
 
 def should_hold_for_game(s, busy, game_on, already_held=False):
     """Skal en kjoering som ALLEREDE er i gang stoppe fordi spillet er startet?

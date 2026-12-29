@@ -49,6 +49,11 @@ once in OBS under *Tools → WebSocket Server Settings → Enable WebSocket serv
 password OBS saved there, so you do not type it anywhere. If the server is off, the log says so the
 first time the game starts.
 
+If you record vertical with Aitum Stream Suite, its vertical recording is a separate output that
+does not start with the main recording. KillFeed starts and stops it too (the output named
+*Vertical Record*, through Aitum's own WebSocket requests), and about 20 seconds later checks that
+a new file actually appeared in your vertical folder — the log says either way.
+
 ## Fixed: recordings OBS did not get to finish are clipped
 
 If OBS or the PC stops in the middle of a recording, the file plays fine but has no length written

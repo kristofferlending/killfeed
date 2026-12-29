@@ -824,7 +824,7 @@ print(f"avbrutt MKV: lengde {_d:.1f} s lest fra slutten, feilet opptak proeves i
 import socket as _so, threading as _th, base64 as _b64, hashlib as _hl
 class _FakeOBS:
     def __init__(self, password="hemmelig", recording=False):
-        self.pw, self.recording, self.calls = password, recording, []
+        self.pw, self.recording, self.calls, self.vendor = password, recording, [], []
         self.srv = _so.socket(); self.srv.bind(("127.0.0.1", 0)); self.srv.listen(5)
         self.port = self.srv.getsockname()[1]
         _th.Thread(target=self._loop, daemon=True).start()
@@ -871,6 +871,10 @@ class _FakeOBS:
                 if t == "GetRecordStatus": out = {"outputActive": self.recording}
                 elif t == "StartRecord": self.recording = True
                 elif t == "StopRecord": self.recording = False
+                elif t == "CallVendorRequest":
+                    rd = r["requestData"]; self.vendor.append((rd["vendorName"], rd["requestType"], rd["requestData"].get("name")))
+                    if rd["requestType"] == "start_output" and getattr(self, "vdir", None):
+                        open(os.path.join(self.vdir, "WARDOGS 2026-12-29 18-00-00-vertical.mkv"), "wb").write(b"x")
                 self._send(c, {"op": 5, "d": {"eventType": "Noise"}})        # hendelser skal ikke forvirre
                 self._send(c, {"op": 7, "d": {"requestType": t, "requestId": r["requestId"],
                                                "requestStatus": {"result": True, "code": 100}, "responseData": out}})
@@ -906,6 +910,20 @@ assert C.obs_on_game(_on, False, _st, _ol.append, settings=_cfg, running=lambda:
 # av i innstillingene -> ingenting
 assert C.obs_on_game({"obs_autorecord": False}, True, {}, _ol.append, settings=_cfg) is None
 assert C.DEFAULTS["obs_autorecord"] is False
+# vertikalopptaket i Aitum starter IKKE med hovedopptaket - det startes og stoppes for seg, og KillFeed
+# sjekker at det faktisk kom en fil
+_vd = _tfw.mkdtemp(); _obs.vdir = _vd; _obs.recording = False; _obs.vendor.clear(); _ol.clear(); _st = {}
+_onv = {"obs_autorecord": True, "vertical_dir": _vd}
+assert C.obs_on_game(_onv, True, _st, _ol.append, settings=_cfg, running=lambda: True, wait=lambda x: None) == "started"
+assert _obs.vendor == [("aitum-stream-suite", "start_output", "Vertical Record")], _obs.vendor
+assert any("Vertical recording is running" in m for m in _ol), _ol
+assert C.obs_on_game(_onv, False, _st, _ol.append, settings=_cfg, running=lambda: True, wait=lambda x: None) == "stopped"
+assert _obs.vendor[-1] == ("aitum-stream-suite", "stop_output", "Vertical Record"), _obs.vendor
+# kommer det ingen fil, skal loggen si det i stedet for aa late som
+shutil.rmtree(_vd); os.makedirs(_vd); _obs.vdir = None; _ol.clear(); _st = {}
+C.obs_on_game(_onv, True, _st, _ol.append, settings=_cfg, running=lambda: True, wait=lambda x: None)
+assert any("No vertical recording appeared" in m for m in _ol), _ol
+C.obs_on_game(_onv, False, _st, _ol.append, settings=_cfg, running=lambda: True, wait=lambda x: None)
 print("OBS: opptak startes/stoppes over obs-websocket 5 med passord, roerer ikke ditt eget opptak")
 
 # --- opprydding regner fra naar klippet ble pensjonert/lastet opp, ikke fra filens alder
