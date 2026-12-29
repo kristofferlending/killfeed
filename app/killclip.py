@@ -274,11 +274,89 @@ def _ocr_batch(frames):
         try: os.remove(lst)
         except OSError: pass
 
+def _vint(b, i, strip=True):
+    """EBML variable-length integer at b[i]: (value, length). strip=False keeps the marker bit (element IDs)."""
+    first = b[i]
+    for n in range(1, 9):
+        if first & (0x80 >> (n - 1)): break
+    else:
+        raise ValueError("bad vint")
+    v = first & (0xFF >> n) if strip else first
+    for k in range(1, n): v = (v << 8) | b[i + k]
+    return v, n
+
+def mkv_tail_duration(path, tail_mb=64):
+    """Length of a Matroska file that has none in its header, read from its last cluster.
+
+    OBS writes the length into the file when the recording stops. If OBS or the PC dies first, the file
+    plays fine but says nothing about how long it is, and ffprobe answers N/A. The 25.11.2026 session
+    (6.8 hours, both formats) sat unclipped for a month because of exactly that. A cluster starts with
+    its own timestamp, so the last cluster in the file tells the time to within its blocks; the blocks'
+    own offsets close the gap. Returns seconds, or None if it does not look like Matroska."""
+    size = os.path.getsize(path)
+    with open(path, "rb") as f:
+        head = f.read(min(size, 4 << 20))
+        f.seek(max(0, size - (tail_mb << 20))); tail = f.read()
+    if not head.startswith(b"\x1a\x45\xdf\xa3"): return None
+    scale = 1000000                                   # TimestampScale, ns per tick (Matroska default)
+    i = head.find(b"\x2a\xd7\xb1")
+    if i >= 0:
+        try:
+            n, ln = _vint(head, i + 3)
+            if 1 <= n <= 8: scale = int.from_bytes(head[i + 3 + ln:i + 3 + ln + n], "big") or scale
+        except (ValueError, IndexError): pass
+    best = None
+    i = len(tail)
+    while True:
+        i = tail.rfind(b"\x1f\x43\xb6\x75", 0, i)
+        if i < 0: break
+        try:
+            _, ln = _vint(tail, i + 4)                     # cluster size (often "unknown" while recording)
+            j = i + 4 + ln
+            while tail[j] in (0xBF, 0xEC):                 # CRC-32 / Void may come before the timestamp
+                n, l2 = _vint(tail, j + 1); j += 1 + l2 + n
+            if tail[j] != 0xE7: continue                   # first real child must be the cluster timestamp
+            n, l2 = _vint(tail, j + 1)
+            if not 1 <= n <= 8: continue
+            ts = int.from_bytes(tail[j + 1 + l2:j + 1 + l2 + n], "big")
+            k = j + 1 + l2 + n
+            rel = None; blocks = 0
+            while k < len(tail) - 4:                       # walk the cluster's children
+                eid, el = _vint(tail, k, strip=False)
+                if eid == 0x1F43B675: break                # next cluster
+                sz, sl = _vint(tail, k + el)
+                body = k + el + sl
+                if eid == 0xA3:                            # SimpleBlock: track vint, int16 relative time
+                    _, tl = _vint(tail, body)
+                    r = int.from_bytes(tail[body + tl:body + tl + 2], "big", signed=True)
+                    rel = r if rel is None else max(rel, r); blocks += 1
+                elif eid not in (0xA0, 0xA7, 0xAB, 0xBF, 0xEC):   # BlockGroup, Position, PrevSize, CRC, Void
+                    break
+                if body + sz > len(tail): break            # last block cut off - what we have is enough
+                k = body + sz
+            if not blocks: continue                        # a lookalike in the video data, not a cluster
+            best = (ts + max(0, rel or 0)) * scale / 1e9
+            break
+        except (ValueError, IndexError):
+            continue
+    return best
+
 def probe(path):
     require_tools()
     r = subprocess.run([FFPROBE,"-v","error","-select_streams","v:0","-show_entries","stream=width,height:format=duration","-of","json",path],capture_output=True,text=True,encoding="utf-8",errors="replace",creationflags=CF)
-    j = json.loads(r.stdout); st = j["streams"][0]
-    return float(j["format"]["duration"]), int(st["width"]), int(st["height"])
+    j = json.loads(r.stdout or "{}"); streams = j.get("streams") or []
+    if not streams:
+        raise RuntimeError(f"ffprobe found no video in {os.path.basename(path)} - is it a recording, and is it finished?")
+    st = streams[0]
+    d = (j.get("format") or {}).get("duration")
+    try: d = float(d)
+    except (TypeError, ValueError): d = None
+    if not d:
+        d = mkv_tail_duration(path)
+        if not d:
+            raise RuntimeError(f"{os.path.basename(path)} has no length - OBS stopped without finishing the file, "
+                               "and KillFeed could not read it from the end either. Remuxing it in OBS (File → Remux Recordings) fixes that.")
+    return float(d), int(st["width"]), int(st["height"])
 
 def duration(path):
     return probe(path)[0]
@@ -558,8 +636,6 @@ def is_lonely_single(hits, a, b, kills, veh, gap_s=15.0, bursts=None):
     c = inside[0]
     return not any(x != c and abs(x - c) <= gap_s for x in bursts)
 
-SCORE_FREE_S = 22      # seconds a clip may run before length starts costing it
-
 def solo_kills_of(m):
     """Kills in this clip that were not a vehicle kill.
 
@@ -573,20 +649,23 @@ def solo_kills_of(m):
     return max(0, int(m.get("kills") or 0) - paired)
 
 def clip_score(kills, veh, maxd=0, length=0):
-    """Ranking for the upload queue: one point a kill, two a vehicle, one per 100 m, minus half a point
-    for every second over SCORE_FREE_S.
+    """Ranking for the upload queue: one point a kill, two a vehicle, one per 100 m. Length does not count.
 
     `kills` is kills that were NOT a vehicle kill (see solo_kills_of). A vehicle kill is worth 2, not 3:
-    counting its KILL CONFIRMED banner as well would make one vehicle kill tie with a three-kill streak,
-    and a three-kill streak is the better clip.
+    counting its KILL CONFIRMED banner as well would make one vehicle kill tie with a three-kill streak.
 
-    It is an ordering you can do in your head, not a prediction. Measured against 17 uploads on the
-    ThatsBonkers channel (28.09.2026) no weighting of kills, vehicles or distance correlated with views
-    at all - every candidate landed between -0.36 and +0.09 rank correlation, which is noise at that
-    sample size. So the score's job is to keep the obviously weak out and sort the rest legibly; picking
-    what is actually worth posting is a judgement call, not a formula. Length is the one term with a
-    plausible mechanism behind it: viewers watch ~17-23 s whatever the clip's length."""
-    return round(kills * 1 + veh * 2 + (maxd // 100) - max(0.0, (length or 0) - SCORE_FREE_S) * 0.5, 1)
+    It is an ordering you can do in your head, not a prediction. Measured 10.12.2026 against 114 shorts
+    on the ThatsBonkers channel (published from October, at least 3 days old):
+      - vehicles go with more views (rank correlation +0.23), kills alone slightly fewer (-0.17)
+      - length goes with MORE views, not fewer (+0.23; about +2 % views per second in a fit with the
+        other terms) - viewers watch 14-21 s, and longer clips get the longer end of that
+      - this formula without a length term: +0.24. With the old penalty of half a point per second over
+        22 s: +0.13, and the penalty pushed every 30-40 s clip below zero, so the nightly upload saw an
+        empty queue and let only one clip through a night.
+    Most shorts land near 1000 views whatever they contain, so the gain from any weighting is small
+    (picking the best 2 of 8 averages ~1090 views against ~940 for a random pick). `length` is kept as
+    a parameter so callers do not change; it is ignored."""
+    return round(kills * 1 + veh * 2 + (maxd // 100), 1)
 
 def auto_title(kills, assists, veh, money, when, maxd=0):
     """`kills` here means kills that were NOT a vehicle kill - see solo_kills in _run.

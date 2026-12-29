@@ -8,7 +8,7 @@ Shows a Windows notification only when something new is ready.
 
 Command line: --tray (start straight into the tray, used by autostart), --run (one pass, no GUI, then exit).
 """
-import os, sys, threading, time, datetime, glob, zipfile, subprocess, ctypes, webbrowser
+import os, sys, threading, time, datetime, glob, zipfile, subprocess, ctypes, webbrowser, shutil
 import tkinter as tk
 from tkinter import ttk, filedialog, messagebox
 
@@ -498,6 +498,7 @@ class App(tk.Tk):
         self.v_extra = tk.StringVar(value="; ".join(s.get("extra_input_dirs") or []))
         self.v_vertdir = tk.StringVar(value=s.get("vertical_dir") or ""); self.v_prefv = tk.BooleanVar(value=s.get("prefer_vertical", True))
         self.v_auto = tk.BooleanVar(value=s.get("autostart", True)); self.v_pause = tk.BooleanVar(value=s.get("pause_while_game_running", True))
+        self.v_obsrec = tk.BooleanVar(value=s.get("obs_autorecord", False))
         self.v_notify = tk.BooleanVar(value=s.get("notify", True)); self.v_shorts = tk.BooleanVar(value=s.get("make_shorts", True))
         rule = C.rule_choice(s["shorts"])          # det som faktisk gjelder, ikke et felt ingen leser
         self.v_rule = tk.StringVar(value=rule); self.v_fallback = tk.BooleanVar(value=s["shorts"].get("fallback_single_when_empty", True))
@@ -553,6 +554,8 @@ class App(tk.Tk):
         g = group("Behaviour")
         ttk.Checkbutton(g, text="Start with Windows (hidden in the tray)", variable=self.v_auto).pack(anchor="w")
         ttk.Checkbutton(g, text="Wait while the game is running (saves CPU – clipping starts when you close WARDOGS)", variable=self.v_pause).pack(anchor="w")
+        ttk.Checkbutton(g, text="Start the OBS recording when the game starts, and stop it when you close the game (needs OBS's WebSocket server on)",
+                        variable=self.v_obsrec).pack(anchor="w")
         ttk.Checkbutton(g, text="Windows notification when new clips are ready", variable=self.v_notify).pack(anchor="w")
 
         r = ttk.Frame(se); r.pack(fill="x", pady=(4, 0))
@@ -604,10 +607,39 @@ class App(tk.Tk):
         ds = ttk.Frame(av); ds.pack(fill="x", padx=(12, 0))
         self.v_delsrc = tk.BooleanVar(value=self.s.get("cleanup", {}).get("delete_source_after_clip", False))
         self.v_keeprecap = tk.BooleanVar(value=self.s.get("cleanup", {}).get("keep_source_for_recap", True))
-        c1 = ttk.Checkbutton(ds, text="Delete the recording once it has been clipped", variable=self.v_delsrc)
+        c1 = ttk.Checkbutton(ds, text="Delete old recordings when space is needed", variable=self.v_delsrc)
         c1.pack(anchor="w")
-        Tip(c1, "A recording is tens of GB, the clips are tens of MB. This cannot be undone – the file is gone, "
-                "not moved to the Recycle Bin. Recordings that failed to clip are always kept.")
+        Tip(c1, "Recordings are kept so they can be clipped again if something was wrong, and the oldest are "
+                "deleted only when the limits below are reached. This cannot be undone – the file is gone, "
+                "not moved to the Recycle Bin. Recordings that failed to clip, or where no kill text was "
+                "read, are never deleted automatically.")
+        # Hvert tall har en glidebryter OG et felt. Glidebryteren for aa kjenne paa kompromisset, feltet for
+        # et eget tall - ogsaa utenfor glidebryterens omraade. Ved siden av staar hva tallet betyr i tid.
+        lim = ttk.Frame(ds); lim.pack(anchor="w", padx=(24, 0), pady=(2, 4))
+        try: disk_gb = shutil.disk_usage(self.s.get("input_dir") or os.path.expanduser("~")).total / C.GB
+        except Exception: disk_gb = 2000.0
+        pace = C.recording_pace_gb_per_day(self.L)
+        def cap_hint(n):
+            if n <= 0: return "no limit – recordings are only deleted when the disk runs low"
+            if not pace: return ""
+            return f"≈ {n / pace:.0f} days of recording at your recent pace ({pace * 7:.0f} GB a week)"
+        def free_hint(n):
+            return f"of {disk_gb:.0f} GB on the disk" if disk_gb else ""
+        def days_hint(n):
+            if n <= 0: return "no minimum – the GB limit alone decides"
+            since = datetime.datetime.now() - datetime.timedelta(days=n)
+            return f"everything recorded since {since:%d %b} stays, unless the disk runs low"
+        rows = (("Keep at most (GB of recordings)", ("cleanup", "keep_max_gb"), 0, max(500, int(disk_gb)), 50, cap_hint,
+                 "When your recordings add up to more than this, the oldest are deleted. 0 = no limit, delete only when the disk runs low."),
+                ("Always leave free on the disk (GB)", ("cleanup", "min_free_gb"), 0, max(100, int(disk_gb / 2)), 10, free_hint,
+                 "If the disk gets below this, older recordings are deleted even if they are younger than the days below. The disk always wins."),
+                ("Keep every recording for at least (days)", ("cleanup", "keep_min_days"), 0, 60, 1, days_hint,
+                 "Time to look through the clips, and for KillFeed to clip a recording again if something was wrong, before it can be deleted for the GB limit."))
+        for row, (lbl, key, lo, hi, step, hint_fn, tip) in enumerate(rows):
+            self._slider_row(lim, row, lbl, key, lo, hi, step, hint_fn, tip)
+        try: _st = C.recordings_status_text(self.s, self.L)
+        except Exception as e: _st = f"(could not read the recordings folder: {e})"
+        ttk.Label(ds, text=_st, style="Muted.TLabel", wraplength=640, justify="left").pack(anchor="w", padx=(24, 0), pady=(0, 6))
         c2 = ttk.Checkbutton(ds, text="    …but keep it until its kills have been used in a recap", variable=self.v_keeprecap)
         c2.pack(anchor="w")
         self.v_bank = tk.BooleanVar(value=self.s.get("cleanup", {}).get("recap_bank", True))
@@ -651,6 +683,36 @@ class App(tk.Tk):
         except Exception: pass
 
     # ================================================================ settings helpers
+    def _slider_row(self, parent, row, label, key, lo, hi, step, hint_fn, tip):
+        """Glidebryter + tallfelt paa samme verdi, og en forklaring som foelger med.
+
+        Glidebryteren runder til `step` (50 GB, 10 GB, 1 dag). Feltet tar hvilket som helst tall, ogsaa
+        utenfor glidebryterens omraade - da staar glidebryteren i enden, og tallet ditt gjelder."""
+        v = tk.IntVar(value=self._get(key)); self.adv[key] = v
+        quiet = {"on": False}                       # glidebryteren flyttes av feltet: ikke rund av tallet ditt
+        def from_scale(x):
+            if quiet["on"]: return
+            n = int(round(float(x) / step) * step)
+            if n != v.get(): v.set(n)
+        l = ttk.Label(parent, text=label); l.grid(row=row, column=0, sticky="w", pady=2, padx=(0, 12))
+        sc = ttk.Scale(parent, from_=lo, to=hi, orient="horizontal", length=240, command=from_scale)
+        sc.grid(row=row, column=1, sticky="we", pady=2)
+        sp = ttk.Spinbox(parent, from_=0, to=99999, increment=step, textvariable=v, width=7)
+        sp.grid(row=row, column=2, sticky="w", padx=8)
+        hint = ttk.Label(parent, text="", style="Muted.TLabel"); hint.grid(row=row, column=3, sticky="w")
+        def sync(*_):
+            try: n = int(v.get())
+            except (tk.TclError, ValueError): return    # halvskrevet tall i feltet - vent
+            want = min(max(n, lo), hi)
+            if abs(float(sc.get()) - want) > 0.01:
+                quiet["on"] = True
+                try: sc.set(want)
+                finally: quiet["on"] = False
+            hint.configure(text=hint_fn(n) if hint_fn else "")
+        v.trace_add("write", sync); sync()
+        for w in (l, sc, sp): Tip(w, tip)
+        return v
+
     def _get(self, key):
         d = self.s
         for k in key: d = d[k]
@@ -666,6 +728,7 @@ class App(tk.Tk):
         s["extra_input_dirs"] = [x.strip() for x in self.v_extra.get().split(";") if x.strip()]
         s["vertical_dir"] = self.v_vertdir.get().strip(); s["prefer_vertical"] = self.v_prefv.get()
         s["autostart"] = self.v_auto.get(); s["pause_while_game_running"] = self.v_pause.get(); s["notify"] = self.v_notify.get()
+        s["obs_autorecord"] = self.v_obsrec.get()
         s["style"] = self.v_style.get(); s["make_shorts"] = self.v_shorts.get()
         C.apply_rule_choice(s["shorts"], self.v_rule.get())   # skriver shorts.publish - det koen faktisk bruker
         s["shorts"]["fallback_single_when_empty"] = self.v_fallback.get()
@@ -1167,6 +1230,8 @@ class App(tk.Tk):
                 elif not on:
                     held = False
                     if self._dormant and gone >= 2: self.after(0, self._wake_after_game)
+                # OBS-opptaket foelger spillet (av som standard). Lukket = to nei paa rad, som for aa vaakne.
+                if on or gone >= 2: self._obs_follow(bool(on))
             except _SkipRound:
                 pass
             except Exception as e:
@@ -1174,6 +1239,17 @@ class App(tk.Tk):
             for _ in range(5):
                 if self.stop_flag: return
                 time.sleep(1)
+
+    def _obs_follow(self, game_on):
+        """Start/stopp OBS-opptaket i egen traad: et nystartet OBS kan bruke sekunder paa aa svare,
+        og vakta skal ikke vente paa det."""
+        if not self.s.get("obs_autorecord"): return
+        st = self.__dict__.setdefault("_obs_st", {})
+        if game_on == bool(st.get("handled")): return           # ingenting nytt
+        t = getattr(self, "_obs_thread", None)
+        if t is not None and t.is_alive(): return
+        self._obs_thread = threading.Thread(target=C.obs_on_game, args=(self.s, game_on, st, self.log), daemon=True)
+        self._obs_thread.start()
 
     def _sleep_for_game(self):
         """Gaa helt i dvale mens spillet kjoerer: gjem vinduet og la tegneloekka sove.

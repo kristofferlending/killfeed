@@ -77,26 +77,42 @@ def main():
         try: os.remove(path); log(f"Cleanup: {os.path.basename(path)} ({why})")
         except Exception: pass
     d1 = cl.get("uploaded_clip_days", 7)
-    done = set(state.get("uploaded", {})) | set(state.get("duplicate", {})) | set(state.get("expired", {}))
     for d in (B.publish_dir(s), B.recaps_dir(s)):
         for f in glob.glob(os.path.join(d, "*.mp4")):
             base = os.path.basename(f)
-            why = "uploaded" if base in state.get("uploaded", {}) else ("duplicate/expired" if base in done else None)
-            if why and now - os.path.getmtime(f) > d1 * 86400:
-                rm(f, f"{why}, older than {d1} d")
+            kind, at = marked_at(state, base)
+            if not kind: continue
+            why = "uploaded" if kind == "uploaded" else "duplicate/expired"
+            if at is None: at = os.path.getmtime(f)     # gamle oppforinger uten tidspunkt
+            if now - at > d1 * 86400:
+                rm(f, f"{why} {d1}+ days ago")
                 for ext in (".json", ".txt"): rm(os.path.splitext(f)[0] + ext, "sidecar")
-    d2 = cl.get("source_days", 0)
-    if d2:
-        L = B.ledger()
-        for f in C.source_files([s["input_dir"], s.get("vertical_dir") or ""] + list(s.get("extra_input_dirs") or []), skip_dir=s["output_dir"]):
-            ent = L["processed"].get(C.src_key(f)) or L["processed"].get(os.path.basename(f))
-            # same two guards as the app: a full-path entry, and proof the text reading worked on this
-            # file. A Tesseract that starts but cannot read makes every recording look empty.
-            if ent and not ent.get("error") and ent.get("hits") and now - os.path.getmtime(f) > d2 * 86400:
-                rm(f, f"fully clipped, older than {d2} d")
+    # Opptak: samme regel og samme sperrer som appen (kf_core.delete_clipped_sources) - grense i GB,
+    # minste alder, ledig plass. Foer hadde nattjobben sin egen kopi som slettet etter 14 dager og
+    # godtok et opptak bare paa filnavnet - den svakere sperra revisjonen 29.09 fjernet fra appen.
+    # Kjoerer appen, gjoer den dette selv etter hver runde, og vi skal ikke skrive i hovedboka den holder.
+    if B.app_running():
+        log("Recordings: the KillFeed app is running and manages them itself.")
+    else:
+        try:
+            L2 = B.ledger()
+            C.delete_clipped_sources(s, L2, B.killclip, log=lambda m: log("  " + m))
+            log("  " + C.recordings_status_text(s, L2).replace("\n", "\n  "))
+        except Exception as e:
+            log(f"  ERROR in recording cleanup: {e}"); problems.append(f"Recording cleanup failed: {str(e)[:80]}")
 
     # ---- notify: only real problems, never over a game, never a window that takes focus ----
     notify(problems, s, C)
+
+def marked_at(state, base):
+    """(hva, naar) klippet ble lastet opp / merket duplikat / pensjonert - ikke naar fila ble laget.
+    Med filens alder ble et klipp som ble pensjonert i natt, slettet i samme runde (11.12.2026)."""
+    for k in ("uploaded", "duplicate", "expired"):
+        e = (state.get(k) or {}).get(base)
+        if e is not None:
+            try: return k, datetime.datetime.fromisoformat(str((e or {}).get("at"))).timestamp()
+            except Exception: return k, None
+    return None, None
 
 def notify(problems, s, C):
     """Si fra om noe feilet - uten aa stjele fokus.

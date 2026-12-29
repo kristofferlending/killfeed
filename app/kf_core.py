@@ -15,7 +15,7 @@ Ingen opplasting her. Brukeren publiserer fra synkmappa (YouTube-appen på telef
 import os, sys, re, json, glob, time, shutil, tempfile, subprocess, datetime
 
 APP = "KillFeed"
-VERSION = "0.5.1-alpha"
+VERSION = "0.5.2-alpha"
 CF = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
 # ------------------------------------------------------------------ stier
@@ -84,6 +84,7 @@ DEFAULTS = {
     "min_file_age_s": 120,           # ikke rør filer som fortsatt skrives
     "pause_while_game_running": True,# ikke OCR mens spillet kjører (CPU)
     "game_process_hint": "wardogs",   # flere gaar an: "wardogs, cs2, premiere" - komma mellom  # delstreng i prosessnavn
+    "obs_autorecord": False,         # start OBS-opptaket naar spillet starter, stopp det naar spillet lukkes (OBS WebSocket)
     "shorts": {"fps": 2, "pre": 8, "post": 3, "gap": 12, "min": 15, "max": 30,   # analysis 17.09: viewers watch ~17-23 s whatever the length -> keep shorts short
                "min_kills": 2, "min_vehicles": 1, "fallback_single_when_empty": True,
                # Hva som faar lov til aa havne i Publish. Tetthet, ikke antall: tre spredte
@@ -99,7 +100,14 @@ DEFAULTS = {
                 "clip_min": 6, "clip_max": 30, "min_kills": 1, "count_vehicles": True, "lookback_days": 14,
                 "resolution": "1080p", "label": "recap", "title_prefix": "WARDOGS Daily Recap"},
     "cleanup": {"andre_days": 0,                 # 0 = aldri slett noe i Other\\ (alfa-standard)
-                "delete_source_after_clip": False,  # slett selve opptaket naar det er ferdig klippet
+                "delete_source_after_clip": False,  # slett gamle opptak naar det trengs plass (se under)
+                # Kompromiss mellom tid og plass. Opptak beholdes til de til sammen er over keep_max_gb,
+                # eldste foerst - men aldri yngre enn keep_min_days, saa du rekker aa se gjennom klippene
+                # og vi rekker aa klippe om hvis noe var galt. Disken vinner over tiden: blir det mindre
+                # enn min_free_gb ledig, slettes ogsaa nyere opptak (fortsatt eldste foerst).
+                "keep_max_gb": 500,                 # 0 = ingen grense, slett bare naar disken blir full
+                "min_free_gb": 100,
+                "keep_min_days": 7,                 # en uke: tid til aa se gjennom en hel oekt, ogsaa etter en uke borte
                 "keep_source_for_recap": True,      # ... men vent til killene er brukt i en recap
                 "recap_bank": True},                # ... eller: ta vare paa recap-bitene, saa trengs ikke opptaket
     # Hvilke logiske CPU-er klippingen faar bruke. Tom streng = alle, som er riktig for de fleste:
@@ -155,6 +163,37 @@ def guess_output_dir():
     return os.path.join(w if os.path.isdir(w) else os.path.join(home, "Videos"), APP)
 
 # ------------------------------------------------------------------ første-kjøring-sjekk
+def _write_check(out, tries=5, wait=0.4):
+    """Kan vi skrive i mappa? Returnerer None (ok) eller feiltekst.
+    Eget filnavn per kjøring, og selve skrivingen er beviset. Windows Defender/indeksering
+    kan holde en helt ny fil åpen et øyeblikk (WinError 32) – da prøver vi å slette igjen,
+    og klarer vi det ikke, blir fila liggende til neste sjekk i stedet for å stoppe klippingen."""
+    import time, glob
+    try:
+        os.makedirs(out, exist_ok=True)
+    except Exception as e:
+        return str(e)
+    for old in glob.glob(os.path.join(out, ".killfeed-write-test*")):   # rester fra før
+        try: os.remove(old)
+        except Exception: pass
+    t = os.path.join(out, f".killfeed-write-test-{os.getpid()}-{int(time.time()*1000)}")
+    last = None
+    for i in range(tries):
+        try:
+            with open(t, "w") as f: f.write("ok")
+            break
+        except PermissionError as e:          # låst av noe annet: vent litt og prøv igjen
+            last = e; time.sleep(wait)
+        except Exception as e:
+            return str(e)
+    else:
+        return str(last)
+    for i in range(tries):
+        try: os.remove(t); break
+        except FileNotFoundError: break
+        except Exception: time.sleep(wait)
+    return None
+
 def preflight(s, killclip):
     """Returnerer liste med problemer i klartekst (tom = alt ok)."""
     probs = []
@@ -164,11 +203,9 @@ def preflight(s, killclip):
     if not s.get("input_dir") or not os.path.isdir(s["input_dir"]):
         probs.append(f"Recordings folder does not exist: {s.get('input_dir')}. Pick the right folder under Settings.")
     out = s.get("output_dir") or ""
-    try:
-        os.makedirs(out, exist_ok=True)
-        t = os.path.join(out, ".killfeed-write-test"); open(t, "w").write("ok"); os.remove(t)
-    except Exception as e:
-        probs.append(f"Cannot write to the output folder {out}: {e}. Pick another folder under Settings.")
+    err = _write_check(out)
+    if err:
+        probs.append(f"Cannot write to the output folder {out}: {err}. Pick another folder under Settings.")
     try:
         free = shutil.disk_usage(out if os.path.isdir(out) else os.path.expanduser("~")).free
         if free < 5 * 1024**3: probs.append(f"Low disk space: {free/1024**3:.1f} GB free. KillFeed needs at least 5 GB for clips and work files.")
@@ -216,6 +253,191 @@ def game_running(hint):
         # en runde. None = vet ikke; kallerne behandler det som "kan fortsatt kjoere".
         return None
 
+# ------------------------------------------------------------------ OBS: opptaket foelger spillet
+# Fra 17. til 28.12.2026 kjoerte WARDOGS rundt ti timer uten at et eneste minutt ble tatt opp: OBS sto
+# paa hele tiden, men opptaket startes for haand, og ingen husket det. KillFeed ser alt naar spillet
+# starter og lukkes (vakta under), saa den kan like gjerne trykke paa opptaksknappen. Det gaar gjennom
+# OBS sin egen WebSocket-server (innebygd i OBS 28+), med passordet OBS selv har lagret paa denne PC-en.
+# Ingen ekstra pakke i exe-en: klienten er skrevet med standardbiblioteket.
+
+def obs_ws_config_path():
+    return os.path.join(os.environ.get("APPDATA", ""), "obs-studio", "plugin_config", "obs-websocket", "config.json")
+
+def obs_ws_settings(path=None):
+    """(server_enabled, port, password) fra OBS sin egen WebSocket-konfig, eller None uten OBS."""
+    try:
+        with open(path or obs_ws_config_path(), encoding="utf-8") as f: c = json.load(f)
+    except Exception:
+        return None
+    pw = (c.get("server_password") or "") if c.get("auth_required", True) else ""
+    return bool(c.get("server_enabled")), int(c.get("server_port") or 4455), pw
+
+class ObsWS:
+    """Minste mulige obs-websocket-5-klient: koble til, logge inn, sende foresporsler."""
+    def __init__(self, port=4455, password="", host="127.0.0.1", timeout=4.0):
+        import socket, base64, hashlib
+        self._b64, self._sha = base64, hashlib
+        self.sock = socket.create_connection((host, port), timeout=timeout)
+        key = base64.b64encode(os.urandom(16)).decode()
+        self.sock.sendall((f"GET / HTTP/1.1\r\nHost: {host}:{port}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
+                           f"Sec-WebSocket-Key: {key}\r\nSec-WebSocket-Version: 13\r\n"
+                           f"Sec-WebSocket-Protocol: obswebsocket.json\r\n\r\n").encode())
+        resp = b""
+        while b"\r\n\r\n" not in resp:
+            ch = self.sock.recv(4096)
+            if not ch: raise ConnectionError("OBS closed the connection during the handshake")
+            resp += ch
+        head, self._buf = resp.split(b"\r\n\r\n", 1)
+        want = base64.b64encode(hashlib.sha1((key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").encode()).digest())
+        if b" 101 " not in head.split(b"\r\n")[0] + b" " or want not in head:
+            raise ConnectionError("OBS did not accept the WebSocket connection")
+        hello = self._recv()
+        if hello.get("op") != 0: raise ConnectionError("OBS did not say hello")
+        ident = {"rpcVersion": 1, "eventSubscriptions": 0}
+        auth = (hello.get("d") or {}).get("authentication")
+        if auth:
+            if not password: raise PermissionError("OBS asks for a password, but none is saved in its WebSocket settings")
+            secret = base64.b64encode(hashlib.sha256((password + auth["salt"]).encode()).digest()).decode()
+            ident["authentication"] = base64.b64encode(hashlib.sha256((secret + auth["challenge"]).encode()).digest()).decode()
+        self._send({"op": 1, "d": ident})
+        try:
+            ok = self._recv()
+        except ConnectionError as e:
+            raise PermissionError(f"OBS refused the login ({e})")
+        if ok.get("op") != 2: raise PermissionError("OBS refused the login")
+        self._n = 0
+
+    def _raw_send(self, opcode, payload):
+        n = len(payload); hdr = bytes([0x80 | opcode])
+        if n < 126: hdr += bytes([0x80 | n])
+        elif n < 65536: hdr += bytes([0x80 | 126]) + n.to_bytes(2, "big")
+        else: hdr += bytes([0x80 | 127]) + n.to_bytes(8, "big")
+        mask = os.urandom(4)
+        self.sock.sendall(hdr + mask + bytes(b ^ mask[i % 4] for i, b in enumerate(payload)))
+
+    def _send(self, obj): self._raw_send(1, json.dumps(obj).encode())
+
+    def _read(self, n):
+        while len(self._buf) < n:
+            ch = self.sock.recv(65536)
+            if not ch: raise ConnectionError("OBS closed the connection")
+            self._buf += ch
+        out, self._buf = self._buf[:n], self._buf[n:]
+        return out
+
+    def _recv(self):
+        msg = b""
+        while True:
+            b0, b1 = self._read(2)
+            op, n = b0 & 0x0F, b1 & 0x7F
+            if n == 126: n = int.from_bytes(self._read(2), "big")
+            elif n == 127: n = int.from_bytes(self._read(8), "big")
+            mask = self._read(4) if b1 & 0x80 else None
+            data = self._read(n)
+            if mask: data = bytes(b ^ mask[i % 4] for i, b in enumerate(data))
+            if op == 8:
+                code = int.from_bytes(data[:2], "big") if len(data) >= 2 else 0
+                raise ConnectionError(f"OBS closed the connection, code {code} {data[2:].decode('utf-8', 'replace')}".strip())
+            if op == 9: self._raw_send(10, data); continue
+            if op == 10: continue
+            msg += data
+            if b0 & 0x80: return json.loads(msg.decode("utf-8"))
+
+    def request(self, rtype, data=None):
+        self._n += 1; rid = f"kf{self._n}"
+        self._send({"op": 6, "d": {"requestType": rtype, "requestId": rid, "requestData": data or {}}})
+        while True:
+            m = self._recv()
+            if m.get("op") == 7 and (m.get("d") or {}).get("requestId") == rid:
+                d = m["d"]; st = d.get("requestStatus") or {}
+                if not st.get("result"):
+                    raise RuntimeError(f"OBS said no to {rtype}: {st.get('comment') or st.get('code')}")
+                return d.get("responseData") or {}
+
+    def close(self):
+        try: self._raw_send(8, (1000).to_bytes(2, "big"))
+        except Exception: pass
+        try: self.sock.close()
+        except Exception: pass
+
+def obs_exe():
+    for base in (os.environ.get("ProgramFiles") or r"C:\Program Files", os.environ.get("ProgramFiles(x86)") or ""):
+        p = os.path.join(base, "obs-studio", "bin", "64bit", "obs64.exe")
+        if base and os.path.exists(p): return p
+    return None
+
+def _obs_launch(exe):
+    # OBS maa startes fra sin egen mappe, ellers finner den ikke locale-filene sine
+    subprocess.Popen([exe, "--startrecording", "--minimize-to-tray", "--disable-shutdown-check"],
+                     cwd=os.path.dirname(exe), creationflags=CF)
+
+OBS_OFF_HINT = ("OBS's WebSocket server is off, so KillFeed cannot start the recording. Turn it on once in OBS: "
+                "Tools → WebSocket Server Settings → Enable WebSocket server. KillFeed uses the password OBS saves there.")
+
+def obs_on_game(s, game_on, st, log, connect=None, settings=None, running=None, launch=None, exe=None, wait=None):
+    """Kalles av spillvakta: game_on True naar spillet kjoerer, False naar det er lukket (etter to nei paa rad).
+
+    st er en dict vakta holder paa mellom kallene. Ett forsoek per spilloekt. Stopper bare et opptak
+    KillFeed selv startet: har du startet det selv, er det ditt. Resten er avhengigheter tester kan bytte ut.
+    """
+    if not s.get("obs_autorecord"): return None
+    connect = connect or (lambda port, pw: ObsWS(port, pw))
+    settings = settings or obs_ws_settings
+    running = running or (lambda: bool(game_running("obs64.exe")))
+    launch = launch or _obs_launch
+    exe = exe if exe is not None else obs_exe()
+    wait = wait or time.sleep
+    if game_on:
+        if st.get("handled"): return None
+        st["handled"] = True
+        cfg = settings()
+        if cfg is None:
+            log("OBS: could not find OBS on this PC, so the recording was not started."); return "no-obs"
+        enabled, port, pw = cfg
+        if not enabled:
+            log("Game started. " + OBS_OFF_HINT); return "ws-off"
+        if not running():
+            if not exe:
+                log("Game started, but OBS is not running and KillFeed could not find obs64.exe to start it."); return "no-exe"
+            launch(exe)
+            st["started"] = True
+            log("Game started - OBS was not running, so KillFeed started it with the recording on.")
+            return "launched"
+        try:
+            ws = connect(port, pw)
+            try:
+                if ws.request("GetRecordStatus").get("outputActive"):
+                    log("Game started - OBS is already recording, so KillFeed leaves it alone."); return "already"
+                ws.request("StartRecord")
+            finally:
+                ws.close()
+        except Exception as e:
+            log(f"Game started, but KillFeed could not start the OBS recording: {e}"); return "error"
+        st["started"] = True
+        log("Game started - KillFeed started the OBS recording.")
+        return "started"
+    # spillet er lukket
+    if not st.get("handled"): return None
+    started = st.get("started"); st.clear()
+    if not started: return None
+    cfg = settings()
+    if not cfg or not cfg[0]: return None
+    for attempt in range(6):          # et nystartet OBS bruker et oyeblikk paa aa aapne WebSocket-serveren
+        try:
+            ws = connect(cfg[1], cfg[2])
+            try:
+                if ws.request("GetRecordStatus").get("outputActive"):
+                    ws.request("StopRecord")
+                    log("Game closed - KillFeed stopped the OBS recording it started.")
+                    return "stopped"
+                return "not-recording"
+            finally:
+                ws.close()
+        except Exception as e:
+            last = e; wait(5)
+    log(f"Game closed, but KillFeed could not stop the OBS recording: {last}. Stop it in OBS yourself.")
+    return "error"
+
 def should_hold_for_game(s, busy, game_on, already_held=False):
     """Skal en kjoering som ALLEREDE er i gang stoppe fordi spillet er startet?
 
@@ -259,7 +481,10 @@ def ready_sources(s, L):
     for f in files:
         b = os.path.basename(f)
         # b is the old key shape - honoured so an existing ledger is not re-clipped from scratch
-        if src_key(f) in L["processed"] or b in L["processed"] or f in L["processed"]: continue
+        ent = L["processed"].get(src_key(f)) or L["processed"].get(b) or L["processed"].get(f)
+        # Et opptak som feilet i en eldre versjon, faar ett nytt forsoek med denne: feilen kan vaere
+        # rettet. 25.11.2026 laa 6,8 timer uklippet i en maaned fordi feilen ble husket for alltid.
+        if ent is not None and not (ent.get("error") and ent.get("build") != VERSION): continue
         try:
             st = os.stat(f)
         except OSError: continue
@@ -300,7 +525,7 @@ def process_source(path, s, L, killclip, log=log, stop=None):
             hint = "The disk is full."
         else:
             hint = msg[:160]
-        L["processed"][src_key(path)] = {"file": os.path.basename(path), "error": hint,
+        L["processed"][src_key(path)] = {"file": os.path.basename(path), "error": hint, "build": VERSION,
                                          "at": datetime.datetime.now().isoformat()}
         save_ledger(L); log(f"  Skipped {os.path.basename(path)}: {hint}")
         return []
@@ -1436,50 +1661,123 @@ def cleanup(s, L, log=log):
     if n: log(f"Cleanup: removed {n} files from Other\\ older than {days} days."); save_ledger(L)
     return n
 
-def delete_clipped_sources(s, L, killclip, log=log):
-    """Slett opptak som er ferdig klippet, hvis brukeren har bedt om det. Frigjor mye: et opptak er
-    titalls GB, klippene er titalls MB.
+GB = 1024 ** 3
 
-    To sperrer, fordi dette ikke kan angres:
-      * bare filer som star i hovedboka UTEN feil - en fil som feilet, eller som ble avbrutt, blir liggende
-      * recapen klipper fra selve opptaket, ikke fra shortsene. Saa lenge keep_source_for_recap star paa,
-        beholdes et opptak til killene er brukt i en recap - ellers ville de forsvunnet ut av recapen.
+def _free_bytes(path):
+    try: return shutil.disk_usage(os.path.dirname(os.path.abspath(path)) or path).free
+    except OSError: return None
+
+def _source_dirs(s):
+    return [s["input_dir"], s.get("vertical_dir") or ""] + list(s.get("extra_input_dirs") or [])
+
+def recordings_status(s, L):
+    """Hva som ligger av opptak: hvor mye, hvor langt tilbake, og hvor mye som ikke kan slettes automatisk."""
+    files = []
+    for f in source_files(_source_dirs(s), skip_dir=s.get("output_dir") or None):
+        try: files.append((f, os.path.getsize(f), os.path.getmtime(f)))
+        except OSError: pass
+    blind = sum(sz for f, sz, _ in files
+                if (L["processed"].get(src_key(f)) or {}).get("clips") is not None
+                and not (L["processed"].get(src_key(f)) or {}).get("hits"))
+    oldest = min((m for _, _, m in files), default=None)
+    return {"count": len(files), "bytes": sum(sz for _, sz, _ in files), "oldest": oldest, "blind_bytes": blind,
+            "free": _free_bytes(s["input_dir"]) if s.get("input_dir") else None}
+
+def recording_pace_gb_per_day(L, days=28, now=None):
+    """Hvor mange GB opptak det har kommet per dag i det siste - brukt til aa oversette GB til dager.
+
+    Regnes fra stoerrelsene i hovedboka (L["sizes"]: opptak -> bytes ved skanning) og datoen i
+    filnavnet, over de siste `days` dagene. None hvis det ikke finnes nok aa regne paa."""
+    now = now or time.time()
+    total = 0.0; first = None
+    for path, sz in (L.get("sizes") or {}).items():
+        m = re.search(r"(\d{4})-(\d{2})-(\d{2})", os.path.basename(str(path)))
+        if not m or not isinstance(sz, (int, float)) or sz <= 0: continue
+        try: t = datetime.datetime(*map(int, m.groups())).timestamp()
+        except ValueError: continue
+        if now - t > days * 86400 or t > now: continue
+        total += sz; first = t if first is None else min(first, t)
+    if not total or first is None: return None
+    span = max(7.0, (now - first) / 86400)          # minst en uke, saa en enkelt oekt ikke gir en vill takt
+    return total / GB / span
+
+def recordings_status_text(s, L):
+    """Samme status i klartekst, slik den vises i Settings og i loggen. Maskinen bestemmer etter
+    plass, men sier det i tid - det er slik man tenker paa opptakene sine."""
+    st = recordings_status(s, L); c = s.get("cleanup", {})
+    if not st["count"]: return "No recordings in the recordings folder right now."
+    cap = float(c.get("keep_max_gb", 500) or 0)
+    parts = [f"Recordings: {st['bytes']/GB:.0f} GB" + (f" of {cap:.0f} GB" if cap else "")]
+    if st["oldest"]:
+        days = (time.time() - st["oldest"]) / 86400
+        parts.append(f"you can re-clip back to {datetime.datetime.fromtimestamp(st['oldest']):%d %b} "
+                     f"({days:.0f} day{'s' if round(days) != 1 else ''})")
+    if st["free"] is not None: parts.append(f"{st['free']/GB:.0f} GB free on the disk")
+    txt = " · ".join(parts)
+    if st["blind_bytes"] > 5 * GB:
+        txt += (f"\n{st['blind_bytes']/GB:.0f} GB is in recordings where no kill text was read – they are never "
+                f"deleted automatically. Check them and delete them yourself if they are empty.")
+    return txt
+
+def delete_clipped_sources(s, L, killclip, log=log, now=None):
+    """Slett gamle opptak naar det trengs plass - et kompromiss mellom tid og plass.
+
+    Foer slettet denne hvert opptak saa snart det var klippet. Da kunne ingenting klippes om:
+    da en feil i tidslinja ble funnet dagen etter, var natta med de beste klippene allerede borte.
+    Naa beholdes opptakene, og det slettes bare naar det trengs:
+      * over keep_max_gb til sammen  -> slett de eldste til vi er under, men ikke opptak som er
+                                        yngre enn keep_min_days
+      * under min_free_gb ledig      -> slett de eldste uansett alder, til det er nok plass igjen
+    Sperrene fra foer gjelder fortsatt for hvert eneste opptak, fordi sletting ikke kan angres:
+      * bare filer som staar i hovedboka uten feil (fullt filnavn - aldri bare navnet)
+      * bare filer der kill-tekst faktisk ble lest (en oedelagt Tesseract ser ut som en stille oekt)
+      * ikke filer som en recap fortsatt trenger
     Returnerer (antall, frigjorte bytes)."""
     c = s.get("cleanup", {})
     if not c.get("delete_source_after_clip"): return 0, 0
+    now = now or time.time()
+    cap = float(c.get("keep_max_gb", 500) or 0) * GB
+    floor = float(c.get("min_free_gb", 100) or 0) * GB
+    min_age = float(c.get("keep_min_days", 7) or 0) * 86400
     pending = set()
     if c.get("keep_source_for_recap", True):
         try:
             # kandidater som allerede kommer fra banken peker paa bank-fila, ikke paa opptaket,
-            # saa et banket opptak havner ikke her og kan slettes med en gang
+            # saa et banket opptak havner ikke her
             pending = {os.path.normcase(os.path.abspath(x["src"])) for x in montage_candidates(s, L, killclip)}
         except Exception as e:
             log(f"Cleanup: could not check what the recap still needs ({e}) - keeping every recording."); return 0, 0
-    n = 0; freed = 0; kept_blind = 0
-    dirs = [s["input_dir"], s.get("vertical_dir") or ""] + list(s.get("extra_input_dirs") or [])
-    for f in source_files(dirs, skip_dir=s["output_dir"]):
-        # only an entry keyed by full path may authorise a delete. An old basename-keyed entry could
-        # belong to a different recording of the same name in another folder.
+    files = []
+    for f in source_files(_source_dirs(s), skip_dir=s["output_dir"]):
+        try: files.append((f, os.path.getsize(f), os.path.getmtime(f)))
+        except OSError: pass
+    total = sum(sz for _, sz, _ in files)
+    n = 0; freed = 0; kept_blind = 0; kept_young = 0
+    for f, sz, mt in sorted(files, key=lambda x: x[2]):              # eldste foerst
+        over = bool(cap) and total > cap
+        free = _free_bytes(f)
+        low = bool(floor) and free is not None and free < floor
+        if not (over or low): continue
         ent = L["processed"].get(src_key(f))
-        if not ent or ent.get("error") or "clips" not in ent: continue      # never clipped, or clipped with an error
-        # Proof that the text reading actually worked on THIS file. A broken Tesseract reads every frame
-        # as empty, which is indistinguishable from a quiet recording - and a quiet recording is exactly
-        # what this function is allowed to delete. So: no hits, no delete. A genuinely uneventful
-        # recording is kept, which is the cheap mistake to make.
-        if not ent.get("hits"):
-            kept_blind += 1; continue
-        if os.path.normcase(os.path.abspath(f)) in pending: continue        # a recap still wants this one
+        if not ent or ent.get("error") or "clips" not in ent: continue      # aldri klippet, eller feilet
+        if not ent.get("hits"): kept_blind += 1; continue                  # ingen bevis for at lesingen virket
+        if os.path.normcase(os.path.abspath(f)) in pending: continue        # en recap trenger det
+        if not low and now - mt < min_age: kept_young += 1; continue       # for ferskt, og disken klarer seg
         try:
-            sz = os.path.getsize(f); os.remove(f)
+            os.remove(f)
             ent["source_deleted"] = datetime.datetime.now().isoformat(); ent["source_bytes"] = sz
-            n += 1; freed += sz
-            log(f"  deleted the recording {os.path.basename(f)} ({sz/2**30:.1f} GB)")
+            n += 1; freed += sz; total -= sz
+            why = "the disk was nearly full" if low else "over the limit"
+            log(f"  deleted the recording {os.path.basename(f)} ({sz/GB:.1f} GB, {(now-mt)/86400:.0f} days old) - {why}")
         except OSError as e:
             log(f"  could not delete {os.path.basename(f)}: {e}")
+    if kept_young and cap and total > cap:
+        log(f"Cleanup: over the {cap/GB:.0f} GB limit, but {kept_young} recording(s) are younger than "
+            f"{min_age/86400:.0f} days and are kept so they can still be re-clipped.")
     if kept_blind:
         log(f"Cleanup: {kept_blind} recording(s) kept - no kill text was read in them. If that is every "
             f"recording, the text reading is broken rather than the sessions being quiet.")
-    if n: save_ledger(L); log(f"Cleanup: {n} recording(s) deleted, {freed/2**30:.1f} GB freed.")
+    if n: save_ledger(L); log(f"Cleanup: {n} recording(s) deleted, {freed/GB:.1f} GB freed.")
     return n, freed
 
 # ------------------------------------------------------------------ én full runde

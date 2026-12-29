@@ -80,7 +80,11 @@ def meta_for(path, cfg, L):
         # droppet i stillhet naar tittelen var lang - altsaa paa klippene med flest kills og
         # kjoeretoey, som er de beste - saa de eneste shortsene uten kanalnavnet var de beste.
         room = 100 - len(" | ") - len(series) - len(" #shorts")
-        if len(title) > room: title = title[:max(0, room)].rstrip(" ,-\u2013")
+        if len(title) > room:
+            cut = title[:max(0, room)]
+            j = cut.rfind(",")                       # helst paa et komma: "3 kills (420 m)" staar helt
+            if j < 20: j = cut.rfind(" ")            # ellers paa et mellomrom - aldri midt i et ord
+            title = (cut[:j] if j > 20 else cut).rstrip(" ,-\u2013")
         title = f"{title} | {series}"
     title = (title + " #shorts")[:100]
     desc = m.get("description") or cfg.get("description", "")
@@ -184,7 +188,7 @@ def main():
     files = [f for f in files if os.path.basename(f) not in state["uploaded"]]
     min_age = cfg.get("min_age_seconds", 120)   # ikke ta filer som fortsatt skrives
     files = [f for f in files if time.time() - os.path.getmtime(f) > min_age]
-    # score fra sidecar-json (killclip): kills*3 + vehicles*4 + $/1000. Beste først, under terskel blir liggende lokalt.
+    # score: killclip.clip_score (kill 1, kjoretoy 2, 1 per 100 m; lengde teller ikke). Beste forst.
     def score_of(f):
         m = meta(f)
         return B.killclip.clip_score(B.killclip.solo_kills_of(m), m.get("vehicles", 0), m.get("max_dist_m", 0) or 0, m.get("len", 0) or 0)
@@ -244,24 +248,37 @@ def main():
     files = keep
 
     # ---- utlop: klipp som har ligget i ko lenger enn queue_max_age_days uten aa naa opp, pensjoneres (rydding sletter dem senere) ----
+    # Utlop skal holde koen fersk naar det er mer enn nok aa ta av - aldri gjoere kanalen stille.
+    # 11.12.2026 ble fem godkjente klipp (blant dem et 4-kill) pensjonert og slettet samme natt mens
+    # koen ellers var tom. Naa: gamle klipp pensjoneres bare naar det er nok ferske til aa fylle
+    # kveldens plasser, og et klipp du har merket "worth posting" gaar aldri ut.
     max_age = cfg.get("queue_max_age_days", 21) * 86400
     expired = state.setdefault("expired", {})
-    fresh = []
-    for f in files:
-        if time.time() - os.path.getmtime(f) > max_age:
+    tonight = A.max if A.max is not None else cfg.get("max_per_run", 10)
+    wk_slots = cfg.get("weekend_publish_times")
+    if A.max is None and wk_slots and datetime.date.today().weekday() in (4, 5, 6):
+        tonight = max(tonight, len(wk_slots))
+    def is_old(f):
+        return time.time() - os.path.getmtime(f) > max_age and int(meta(f).get("rating") or 0) <= 0
+    fresh = [f for f in files if not is_old(f)]
+    old = [f for f in files if is_old(f)]
+    if old and len(fresh) >= tonight:
+        for f in old:
             expired[os.path.basename(f)] = {"at": datetime.datetime.now().isoformat(), "score": score_of(f)}
-        else:
-            fresh.append(f)
-    if len(fresh) != len(files):
-        print(f"Expired: {len(files)-len(fresh)} clip(s) waited > {cfg.get('queue_max_age_days',21)} days and are retired.")
-    files = fresh
+        print(f"Expired: {len(old)} clip(s) waited > {cfg.get('queue_max_age_days',21)} days and are retired "
+              f"(they stay in Publish {cfg.get('cleanup', {}).get('uploaded_clip_days', 7)} more days): "
+              + ", ".join(os.path.basename(f) for f in old))
+        files = fresh
+    elif old:
+        print(f"{len(old)} clip(s) are older than {cfg.get('queue_max_age_days',21)} days, but there are not enough "
+              f"new ones to fill tonight - they stay in the queue.")
 
     # ---- tom ko: slipp gjennom det beste enkeltkillet saa kanalen aldri staar stille ----
     if not files and skipped and cfg.get("fallback_single_when_empty", True):
         cand = [f for f in skipped if os.path.basename(f) not in dups and os.path.basename(f) not in expired]
         if cand:
             best = max(cand, key=score_of)
-            print(f"Queue is empty – letting the best single kill through as fallback: {os.path.basename(best)}")
+            print(f"Queue is empty – letting the best of the rest through as fallback: {os.path.basename(best)}")
             files = [best]
     json.dump(state, open(STATE, "w", encoding="utf-8"), indent=1)
     limit = A.max if A.max is not None else cfg.get("max_per_run", 10)
@@ -293,7 +310,7 @@ def main():
         try: start = max(datetime.datetime.fromisoformat(state["last_publish_at"]), datetime.datetime.now().astimezone())
         except Exception: start = None
     slots = next_slots(times, limit, start, cfg) if (privacy == "public" and times) else []
-    print(f"{len(files)} short(s) qualify (>= {min_kills} kills or >= {min_vehicles} vehicles, score >= {min_score}); {len(skipped)} single kills stay local. Uploading up to {limit}, best first.")
+    print(f"{len(files)} short(s) qualify (>= {min_kills} kills or >= {min_vehicles} vehicles, score >= {min_score}); {len(skipped)} stay local (fewer than {min_kills} kills and no vehicle). Uploading up to {limit}, best first.")
     print(f"Visibility: {privacy}" + (f", scheduled at {', '.join(times)}" if slots else ""))
     for i, f in enumerate(files[:limit]):
         title, desc, tags, _ = meta_for(f, cfg, L)

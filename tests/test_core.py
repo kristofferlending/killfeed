@@ -90,6 +90,11 @@ assert killclip.solo_kills_of({"kills": 1, "vehicles": 1, "abs_events": [1, 1]})
 assert killclip.solo_kills_of({"kills": 2, "vehicles": 1, "abs_events": [1, 1, 2]}) == 1
 assert killclip.solo_kills_of({"kills": 3, "solo_kills": 3, "abs_events": [1, 2, 3]}) == 3
 print(f"score: 3-kill streak {_streak} > kjoretoy-kill {_vkill}")
+# Lengde teller ikke (kanalmaaling 10.12: lengre klipp fikk flere visninger, ikke faerre). Den gamle
+# straffen presset alle klipp paa 30-40 s under null, og nattjobben trodde koen var tom.
+assert killclip.clip_score(2, 0, 0, 40) == killclip.clip_score(2, 0, 0, 15) == 2
+assert killclip.clip_score(0, 1, 0, 39.5) > 0
+print("score: lengde trekker ikke ned")
 
 _vk = make("vehkill.mkv", 30, [(10, 12.5, "KILL CONFIRMED"), (10, 12.5, "VEHICLE DESTROYED", _AMT_XY),
                                (18, 20.5, "KILL CONFIRMED"), (18, 20.5, "VEHICLE DESTROYED", _AMT_XY)])
@@ -573,6 +578,68 @@ assert C._scrambled({"duration": 70000, "timeline": 2}, 2) is None
 assert C._scrambled({"duration": 40000}, 2) is None
 print("feil sted: bare gamle rapporter fra opptak over 13,9 t regnes som stokket")
 
+# Opptak beholdes til det trengs plass - kompromiss mellom tid og plass. Filene er "sparse": de
+# later som de er mange GB uten aa ta plass, saa grensene kan testes med ekte stoerrelser.
+import tempfile as _tf3, unittest.mock as _um3
+_rd = _tf3.mkdtemp(); _GB = C.GB; _now = time.time()
+def _rec(name, gb, days, hits=10, err=False):
+    p = os.path.join(_rd, name)
+    with open(p, "wb") as f: f.truncate(int(gb * _GB))
+    os.utime(p, (_now - days * 86400, _now - days * 86400))
+    e = {"file": p, "clips": 1, "hits": hits}
+    if err: e["error"] = "x"
+    return p, e
+def _sp(cap=500, floor=100, days=3, free_gb=900):
+    files = dict([_rec("a-old.mkv", 200, 10), _rec("b.mkv", 200, 6), _rec("c-blind.mkv", 150, 8, hits=0),
+                  _rec("d-young.mkv", 200, 1), _rec("e-feil.mkv", 50, 9, err=True)])
+    LL = {"processed": {C.src_key(p): e for p, e in files.items()}, "clips": {}}
+    ss = {"input_dir": _rd, "output_dir": os.path.join(_rd, "out"), "vertical_dir": "", "extra_input_dirs": [],
+          "cleanup": {"delete_source_after_clip": True, "keep_source_for_recap": False,
+                      "keep_max_gb": cap, "min_free_gb": floor, "keep_min_days": days}}
+    return ss, LL
+def _left(): return sorted(f for f in os.listdir(_rd) if f.endswith(".mkv"))
+# 800 GB totalt, grense 500: de eldste slettes til vi er under. a (200) gir 600 - fortsatt over -
+# saa b (200, 6 dager) gaar ogsaa. Blindt, feilet og ferskt blir staaende uansett.
+ss, LL = _sp()
+with _um3.patch.object(C, "_free_bytes", lambda p: 900 * _GB), _um3.patch.object(C, "save_ledger", lambda L: None):
+    C.delete_clipped_sources(ss, LL, killclip, log=lambda m: None, now=_now)
+assert _left() == ["c-blind.mkv", "d-young.mkv", "e-feil.mkv"], _left()
+for f in os.listdir(_rd): os.remove(os.path.join(_rd, f))
+# under grensa og nok plass: ingenting slettes, uansett alder
+ss, LL = _sp(cap=2000)
+with _um3.patch.object(C, "_free_bytes", lambda p: 900 * _GB), _um3.patch.object(C, "save_ledger", lambda L: None):
+    assert C.delete_clipped_sources(ss, LL, killclip, log=lambda m: None, now=_now) == (0, 0)
+for f in os.listdir(_rd): os.remove(os.path.join(_rd, f))
+# grensa er naadd, men alt som kan slettes er ferskere enn 30 dager: tiden vinner over GB-grensa
+ss, LL = _sp(days=30)
+with _um3.patch.object(C, "_free_bytes", lambda p: 900 * _GB), _um3.patch.object(C, "save_ledger", lambda L: None):
+    assert C.delete_clipped_sources(ss, LL, killclip, log=lambda m: None, now=_now)[0] == 0
+for f in os.listdir(_rd): os.remove(os.path.join(_rd, f))
+# disken er nesten full: da vinner disken over tiden - eldste foerst, ogsaa ferske, til det er nok ledig
+ss, LL = _sp(cap=0, days=30)
+_free = {"v": 50 * _GB}
+def _fb(p): return _free["v"] + (800 * _GB - sum(os.path.getsize(os.path.join(_rd, f)) for f in os.listdir(_rd)))
+with _um3.patch.object(C, "_free_bytes", _fb), _um3.patch.object(C, "save_ledger", lambda L: None):
+    C.delete_clipped_sources(ss, LL, killclip, log=lambda m: None, now=_now)
+assert _left() == ["b.mkv", "c-blind.mkv", "d-young.mkv", "e-feil.mkv"], _left()   # 200 GB frigjort holdt
+assert "c-blind.mkv" in _left() and "e-feil.mkv" in _left(), "blinde og feilede opptak slettes aldri automatisk"
+shutil.rmtree(_rd, ignore_errors=True)
+print("opptak: beholdes til grensa, aldri ferske for GB-grensa, disken vinner over tiden, sperrene staar")
+
+# Takten som oversetter GB til dager i Advanced: to oekter paa 100 GB siste uka gir ~28 GB per dag
+# (minst en uke i nevneren, saa en enkelt oekt ikke gir en vill takt). Gamle opptak telles ikke.
+_n = time.mktime((2026, 11, 15, 12, 0, 0, 0, 0, -1))
+_Lp = {"sizes": {r"C:\rec\WARDOGS 2026-11-13 10-00-00.mkv": 100 * C.GB,
+                 r"C:\rec\WARDOGS 2026-11-14 10-00-00.mkv": 100 * C.GB,
+                 r"C:\rec\WARDOGS 2026-09-01 10-00-00.mkv": 900 * C.GB}}
+_pace = C.recording_pace_gb_per_day(_Lp, now=_n)
+assert 28 <= _pace <= 29, _pace
+assert C.recording_pace_gb_per_day({"sizes": {}}, now=_n) is None
+assert C.DEFAULTS["cleanup"]["keep_min_days"] == 7
+_ap = open(os.path.join(T, "..", "app", "killfeed_app.py"), encoding="utf-8").read()
+assert "def _slider_row" in _ap and "ttk.Scale" in _ap, "Disk space skal ha glidebryter + felt"
+print("disk: takt i GB/dag, 7 dager som standard, glidebryter og felt i Advanced")
+
 # Nattjobben: aldri et vindu som tar fokus, aldri under spill, og tom ko er ikke en feil.
 # En MessageBox herfra tabbet ut et spill 08.11.2026 og kostet en runde.
 import tempfile as _tf, types as _ty, importlib.util as _iu
@@ -694,5 +761,157 @@ C.delete_clipped_sources(s, L, killclip, log=lambda *a: None)
 assert os.path.exists(_fake2), "en oppforing pa filnavn alene skal ikke kunne autorisere sletting"
 os.remove(_fake2)
 print("sletting: stille opptak beholdt, klippet opptak slettet, filnavn-oppforing avvist")
+
+# --- skrivesjekk: en kort lås (WinError 32 fra Defender/indeksering) skal ikke stoppe klippingen
+import tempfile as _tfw, unittest.mock as _umw
+_wd = _tfw.mkdtemp()
+open(os.path.join(_wd, ".killfeed-write-test"), "w").write("gammel rest")
+_real_remove, _n = os.remove, {"rm": 0, "op": 0}
+def _locked_remove(p):
+    if ".killfeed-write-test-" in p and _n["rm"] < 2:
+        _n["rm"] += 1; raise PermissionError(13, "The process cannot access the file because it is being used by another process")
+    return _real_remove(p)
+_real_open = open
+def _locked_open(p, *a, **k):
+    if ".killfeed-write-test-" in str(p) and _n["op"] < 1:
+        _n["op"] += 1; raise PermissionError(13, "used by another process")
+    return _real_open(p, *a, **k)
+with _umw.patch("os.remove", _locked_remove), _umw.patch("builtins.open", _locked_open):
+    assert C._write_check(_wd, wait=0.01) is None, "en kort lås ble meldt som 'Cannot write'"
+assert _n == {"rm": 2, "op": 1}, _n
+assert not [f for f in os.listdir(_wd) if f.startswith(".killfeed-write-test")], os.listdir(_wd)
+# en lås som aldri slipper på slettingen er fortsatt ikke en skrivefeil – skrivingen gikk jo
+def _never(p): raise PermissionError(13, "locked")
+with _umw.patch("os.remove", _never):
+    assert C._write_check(_wd, wait=0.01) is None
+# men kan vi ikke skrive i det hele tatt, skal det meldes
+def _denied(*a, **k): raise PermissionError(13, "Access is denied")
+with _umw.patch("builtins.open", _denied):
+    assert "denied" in (C._write_check(_wd, wait=0.01) or "")
+assert C._write_check(os.path.join(_wd, "ny", "mappe")) is None
+print("skrivesjekk: kort lås tålt, rester ryddet, ekte skrivefeil meldt")
+
+
+# --- lengde fra slutten av en MKV som OBS ikke fikk avsluttet (25.11.2026 laa uklippet i en maaned)
+_md = os.path.join(T, "rec", "_live"); os.makedirs(_md, exist_ok=True)
+_live = os.path.join(_md, "WARDOGS 2026-11-25 13-58-58.mkv")
+with open(_live, "wb") as _f:
+    subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "testsrc=size=320x240:rate=30", "-f", "lavfi", "-i", "sine",
+                    "-t", "40", "-c:v", "libx264", "-preset", "ultrafast", "-c:a", "aac", "-f", "matroska", "-live", "1", "-"],
+                   stdout=_f, check=True)
+_b = open(_live, "rb").read(); open(_live, "wb").write(_b[:len(_b) * 7 // 10])     # krasj midt i
+_pj = subprocess.run(["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "json", _live], capture_output=True, text=True).stdout
+assert "duration" not in _pj, "testfila skulle mangle lengde, slik et avbrutt OBS-opptak gjoer"
+_d, _w, _h = killclip.probe(_live)
+assert 26 < _d < 30 and (_w, _h) == (320, 240), (_d, _w, _h)
+# et opptak som feilet i en eldre versjon, prøves igjen - ett forsoek per versjon
+_sd = {"input_dir": _md, "vertical_dir": "", "extra_input_dirs": [], "output_dir": os.path.join(T, "out"), "min_file_age_s": 0}
+_Lr = {"processed": {C.src_key(_live): {"file": os.path.basename(_live), "error": "'duration'"}}, "sizes": {}}
+assert C.ready_sources(_sd, _Lr) == [_live], "feilet i eldre versjon -> skal proeves igjen"
+_Lr["processed"][C.src_key(_live)]["build"] = C.VERSION
+assert C.ready_sources(_sd, _Lr) == [], "feilet i DENNE versjonen -> ikke proev hver runde"
+_Lr["processed"][C.src_key(_live)] = {"file": "x", "clips": 3, "hits": 9}
+assert C.ready_sources(_sd, _Lr) == [], "ferdig klippet -> aldri igjen"
+shutil.rmtree(_md)
+print(f"avbrutt MKV: lengde {_d:.1f} s lest fra slutten, feilet opptak proeves igjen i ny versjon")
+
+# --- OBS-opptaket foelger spillet: ekte obs-websocket-5-protokoll mot en liten falsk OBS
+import socket as _so, threading as _th, base64 as _b64, hashlib as _hl
+class _FakeOBS:
+    def __init__(self, password="hemmelig", recording=False):
+        self.pw, self.recording, self.calls = password, recording, []
+        self.srv = _so.socket(); self.srv.bind(("127.0.0.1", 0)); self.srv.listen(5)
+        self.port = self.srv.getsockname()[1]
+        _th.Thread(target=self._loop, daemon=True).start()
+    def _loop(self):
+        while True:
+            try: c, _ = self.srv.accept()
+            except OSError: return
+            _th.Thread(target=self._client, args=(c,), daemon=True).start()
+    def _send(self, c, obj, op=1):
+        p = json.dumps(obj).encode() if obj is not None else b""
+        n = len(p); h = bytes([0x80 | op]) + (bytes([n]) if n < 126 else bytes([126]) + n.to_bytes(2, "big"))
+        c.sendall(h + p)
+    def _recv(self, c):
+        def rd(n):
+            b = b""
+            while len(b) < n:
+                x = c.recv(n - len(b))
+                if not x: raise ConnectionError()
+                b += x
+            return b
+        b0, b1 = rd(2); n = b1 & 0x7F
+        if n == 126: n = int.from_bytes(rd(2), "big")
+        assert b1 & 0x80, "klienten maa maskere"
+        m = rd(4); d = bytes(x ^ m[i % 4] for i, x in enumerate(rd(n)))
+        return (b0 & 0x0F), d
+    def _client(self, c):
+        try:
+            req = b""
+            while b"\r\n\r\n" not in req: req += c.recv(4096)
+            key = [l.split(b": ", 1)[1] for l in req.split(b"\r\n") if l.lower().startswith(b"sec-websocket-key")][0]
+            acc = _b64.b64encode(_hl.sha1(key + b"258EAFA5-E914-47DA-95CA-C5AB0DC85B11").digest())
+            c.sendall(b"HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: " + acc + b"\r\n\r\n")
+            salt, chal = "c2FsdA==", "Y2hhbGxlbmdl"
+            self._send(c, {"op": 0, "d": {"obsWebSocketVersion": "5.5.0", "rpcVersion": 1, "authentication": {"salt": salt, "challenge": chal}}})
+            op, d = self._recv(c); ident = json.loads(d)["d"]
+            sec = _b64.b64encode(_hl.sha256((self.pw + salt).encode()).digest()).decode()
+            if ident.get("authentication") != _b64.b64encode(_hl.sha256((sec + chal).encode()).digest()).decode():
+                c.sendall(bytes([0x88, 0x02]) + (4009).to_bytes(2, "big")); c.close(); return
+            self._send(c, {"op": 2, "d": {"negotiatedRpcVersion": 1}})
+            while True:
+                op, d = self._recv(c)
+                if op == 8: c.close(); return
+                r = json.loads(d)["d"]; t = r["requestType"]; self.calls.append(t); out = {}
+                if t == "GetRecordStatus": out = {"outputActive": self.recording}
+                elif t == "StartRecord": self.recording = True
+                elif t == "StopRecord": self.recording = False
+                self._send(c, {"op": 5, "d": {"eventType": "Noise"}})        # hendelser skal ikke forvirre
+                self._send(c, {"op": 7, "d": {"requestType": t, "requestId": r["requestId"],
+                                               "requestStatus": {"result": True, "code": 100}, "responseData": out}})
+        except Exception:
+            try: c.close()
+            except Exception: pass
+_obs = _FakeOBS()
+_ws = C.ObsWS(_obs.port, "hemmelig"); assert _ws.request("GetRecordStatus") == {"outputActive": False}; _ws.close()
+try:
+    C.ObsWS(_obs.port, "feil"); raise AssertionError("feil passord ble godtatt")
+except PermissionError: pass
+_ol = []; _on = {"obs_autorecord": True}
+_cfg = lambda: (True, _obs.port, "hemmelig")
+_st = {}
+assert C.obs_on_game(_on, True, _st, _ol.append, settings=_cfg, running=lambda: True) == "started" and _obs.recording
+assert C.obs_on_game(_on, True, _st, _ol.append, settings=_cfg, running=lambda: True) is None, "ett forsoek per oekt"
+assert C.obs_on_game(_on, False, _st, _ol.append, settings=_cfg, running=lambda: True) == "stopped" and not _obs.recording
+assert _st == {}
+# du startet opptaket selv -> KillFeed roerer det ikke, verken ved start eller slutt
+_obs.recording = True; _st = {}
+assert C.obs_on_game(_on, True, _st, _ol.append, settings=_cfg, running=lambda: True) == "already"
+assert C.obs_on_game(_on, False, _st, _ol.append, settings=_cfg, running=lambda: True) is None and _obs.recording
+# WebSocket av -> en klar beskjed, ingen forsok
+_st = {}; _ol.clear()
+assert C.obs_on_game(_on, True, _st, _ol.append, settings=lambda: (False, 4455, "x"), running=lambda: True) == "ws-off"
+assert "Tools → WebSocket Server Settings" in _ol[-1]
+# OBS kjoerer ikke -> startes med opptak paa, og stoppes naar spillet lukkes
+_obs.recording = False; _st = {}; _launched = []
+def _fake_launch(exe): _launched.append(exe); _obs.recording = True
+assert C.obs_on_game(_on, True, _st, _ol.append, settings=_cfg, running=lambda: False, launch=_fake_launch, exe="obs64.exe") == "launched"
+assert _launched == ["obs64.exe"]
+assert C.obs_on_game(_on, False, _st, _ol.append, settings=_cfg, running=lambda: True) == "stopped" and not _obs.recording
+# av i innstillingene -> ingenting
+assert C.obs_on_game({"obs_autorecord": False}, True, {}, _ol.append, settings=_cfg) is None
+assert C.DEFAULTS["obs_autorecord"] is False
+print("OBS: opptak startes/stoppes over obs-websocket 5 med passord, roerer ikke ditt eget opptak")
+
+# --- opprydding regner fra naar klippet ble pensjonert/lastet opp, ikke fra filens alder
+_now = datetime.datetime.now()
+_stt = {"expired": {"a.mp4": {"at": _now.isoformat()}}, "uploaded": {"b.mp4": {"at": (_now - datetime.timedelta(days=9)).isoformat()}},
+        "duplicate": {"c.mp4": "gammel form"}}
+_k, _at = RD.marked_at(_stt, "a.mp4"); assert _k == "expired" and time.time() - _at < 60
+_k, _at = RD.marked_at(_stt, "b.mp4"); assert _k == "uploaded" and time.time() - _at > 8 * 86400
+assert RD.marked_at(_stt, "c.mp4") == ("duplicate", None) and RD.marked_at(_stt, "d.mp4") == (None, None)
+_yt = open(os.path.join(T, "..", "pipeline", "yt_upload.py"), encoding="utf-8").read() if os.path.exists(os.path.join(T, "..", "pipeline", "yt_upload.py")) else ""
+if _yt: assert "len(fresh) >= tonight" in _yt, "utlop skal kreve nok ferske klipp"
+print("opprydding: alder fra merkedato; utlop bare naar det finnes nok ferske klipp")
 
 print("\nALT OK")
